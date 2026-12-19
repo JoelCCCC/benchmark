@@ -10,7 +10,7 @@
 #
 # Optional env overrides:
 #   WRITE_OPS=200000 DURATION=60s THREADS=64 CONSISTENCY_LEVEL=QUORUM \
-#   REPLICATION_FACTOR=3 KEYSPACE=bench_ks COOLDOWN_SEC=10 \
+#   REPLICATION_FACTOR=3 KEYSPACE=bench_ks COOLDOWN_SEC=10 SKIP_WRITE=0 \
 #   ./run-benchmark.sh http://172.31.33.37:8080
 # ==============================================================================
 
@@ -28,6 +28,7 @@ KEYSPACE="${KEYSPACE:-bench_ks}"
 MIXED_RATIO="${MIXED_RATIO:-ratio(write=1,read=3)}"
 METRICS_POLL_MS="${METRICS_POLL_MS:-1000}"
 COOLDOWN_SEC="${COOLDOWN_SEC:-10}"
+SKIP_WRITE="${SKIP_WRITE:-0}"
 
 for cmd in curl jq; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
@@ -107,9 +108,12 @@ run_phase() {
     sleep 5
   done
 
+  local detail
+  detail=$(curl -sf "$ORCH_URL/api/v1/benchmarks/$id")
+
   echo ""
   echo " Results ($label):"
-  curl -sf "$ORCH_URL/api/v1/benchmarks/$id" | jq '{
+  echo "$detail" | jq '{
     run: {
       id: .run.id,
       name: .run.name,
@@ -132,34 +136,43 @@ run_phase() {
       avg_cpu_pct: .avg_cpu_percent,
       max_cpu_pct: .max_cpu_percent,
       avg_ram_pct: .avg_ram_percent,
-      max_ram_pct: .max_ram_percent
+      max_ram_pct: .max_ram_percent,
+      max_ram_used_gb: (((.max_ram_used_bytes // 0) / 1073741824) * 100 | round / 100)
     }]
   }'
 
   if [[ "$status" != "completed" ]]; then
+    echo "" >&2
+    echo " Last 20 lines of cassandra-stress output:" >&2
+    echo "$detail" | jq -r '.stress_result.raw_output // "(no output)"' | tail -n 20 >&2
     echo "[ERROR] Phase '$label' ended with status '$status'. Stopping suite." >&2
     exit 1
   fi
 }
 
-# Phase 1: Write
-WRITE_PAYLOAD=$(jq -nc \
-  --arg name "write-${WRITE_OPS}-${CONSISTENCY_LEVEL}" \
-  --arg desc "Write phase: ${WRITE_OPS} ops, ${THREADS} threads, ${CONSISTENCY_LEVEL}, RF=${REPLICATION_FACTOR}" \
-  --argjson ops "$WRITE_OPS" \
-  --argjson threads "$THREADS" \
-  --arg cl "$CONSISTENCY_LEVEL" \
-  --argjson rf "$REPLICATION_FACTOR" \
-  --arg ks "$KEYSPACE" \
-  --argjson poll "$METRICS_POLL_MS" \
-  '{name:$name, description:$desc, operation:"write", operations:$ops, threads:$threads, consistency_level:$cl, replication_factor:$rf, keyspace:$ks, metrics_poll_interval_ms:$poll}')
+# Phase 1: Write (explicitly populate keys 1..WRITE_OPS so Read/Mixed hit existing keys)
+if [[ "$SKIP_WRITE" != "1" ]]; then
+  WRITE_PAYLOAD=$(jq -nc \
+    --arg name "write-${WRITE_OPS}-${CONSISTENCY_LEVEL}" \
+    --arg desc "Write phase: ${WRITE_OPS} ops, ${THREADS} threads, ${CONSISTENCY_LEVEL}, RF=${REPLICATION_FACTOR}" \
+    --argjson ops "$WRITE_OPS" \
+    --argjson threads "$THREADS" \
+    --arg cl "$CONSISTENCY_LEVEL" \
+    --argjson rf "$REPLICATION_FACTOR" \
+    --arg ks "$KEYSPACE" \
+    --argjson poll "$METRICS_POLL_MS" \
+    --arg pop "seq=1..${WRITE_OPS}" \
+    '{name:$name, description:$desc, operation:"write", operations:$ops, threads:$threads, consistency_level:$cl, replication_factor:$rf, keyspace:$ks, metrics_poll_interval_ms:$poll, extra_args:["-pop", $pop]}')
 
-run_phase "1/3 Write (${WRITE_OPS} ops)" "$WRITE_PAYLOAD"
+  run_phase "1/3 Write (${WRITE_OPS} ops)" "$WRITE_PAYLOAD"
 
-echo "Cooling down ${COOLDOWN_SEC}s before Read phase..."
-sleep "$COOLDOWN_SEC"
+  echo "Cooling down ${COOLDOWN_SEC}s before Read phase..."
+  sleep "$COOLDOWN_SEC"
+else
+  echo "[Info] SKIP_WRITE=1 set — skipping Write phase (assuming keys 1..${WRITE_OPS} exist in ${KEYSPACE})."
+fi
 
-# Phase 2: Read
+# Phase 2: Read (constrain population to keys 1..WRITE_OPS written in Phase 1)
 READ_PAYLOAD=$(jq -nc \
   --arg name "read-${DURATION}-${CONSISTENCY_LEVEL}" \
   --arg desc "Read phase: ${DURATION}, ${THREADS} threads, ${CONSISTENCY_LEVEL}" \
@@ -169,14 +182,15 @@ READ_PAYLOAD=$(jq -nc \
   --argjson rf "$REPLICATION_FACTOR" \
   --arg ks "$KEYSPACE" \
   --argjson poll "$METRICS_POLL_MS" \
-  '{name:$name, description:$desc, operation:"read", duration:$dur, threads:$threads, consistency_level:$cl, replication_factor:$rf, keyspace:$ks, metrics_poll_interval_ms:$poll}')
+  --arg pop "dist=uniform(1..${WRITE_OPS})" \
+  '{name:$name, description:$desc, operation:"read", duration:$dur, threads:$threads, consistency_level:$cl, replication_factor:$rf, keyspace:$ks, metrics_poll_interval_ms:$poll, extra_args:["-pop", $pop]}')
 
 run_phase "2/3 Read (${DURATION})" "$READ_PAYLOAD"
 
 echo "Cooling down ${COOLDOWN_SEC}s before Mixed phase..."
 sleep "$COOLDOWN_SEC"
 
-# Phase 3: Mixed
+# Phase 3: Mixed (constrain population to keys 1..WRITE_OPS)
 MIXED_PAYLOAD=$(jq -nc \
   --arg name "mixed-${DURATION}-${CONSISTENCY_LEVEL}" \
   --arg desc "Mixed phase: ${MIXED_RATIO}, ${DURATION}, ${THREADS} threads, ${CONSISTENCY_LEVEL}" \
@@ -187,7 +201,8 @@ MIXED_PAYLOAD=$(jq -nc \
   --argjson rf "$REPLICATION_FACTOR" \
   --arg ks "$KEYSPACE" \
   --argjson poll "$METRICS_POLL_MS" \
-  '{name:$name, description:$desc, operation:"mixed", mixed_ratio:$ratio, duration:$dur, threads:$threads, consistency_level:$cl, replication_factor:$rf, keyspace:$ks, metrics_poll_interval_ms:$poll}')
+  --arg pop "dist=uniform(1..${WRITE_OPS})" \
+  '{name:$name, description:$desc, operation:"mixed", mixed_ratio:$ratio, duration:$dur, threads:$threads, consistency_level:$cl, replication_factor:$rf, keyspace:$ks, metrics_poll_interval_ms:$poll, extra_args:["-pop", $pop]}')
 
 run_phase "3/3 Mixed (${DURATION}, ${MIXED_RATIO})" "$MIXED_PAYLOAD"
 
