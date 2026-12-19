@@ -1,0 +1,25 @@
+services:
+  go-orchestrator:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cassandra-bench-orchestrator
+    restart: unless-stopped
+    environment:
+      PORT: ${PORT:-8080}
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      STRESS_RUNNER_URL: ${STRESS_RUNNER_URL:?STRESS_RUNNER_URL is required}
+      STRESS_RUNNER_API_KEY: ${STRESS_RUNNER_API_KEY:-}
+      DEFAULT_CASSANDRA_NODES: ${DEFAULT_CASSANDRA_NODES:?DEFAULT_CASSANDRA_NODES is required}
+      NODE_EXPORTER_PORT: ${NODE_EXPORTER_PORT:-9100}
+      DEFAULT_METRICS_POLL_INTERVAL_MS: ${DEFAULT_METRICS_POLL_INTERVAL_MS:-1000}
+      STRESS_POLL_INTERVAL_MS: ${STRESS_POLL_INTERVAL_MS:-2000}
+      HTTP_CLIENT_TIMEOUT_SEC: ${HTTP_CLIENT_TIMEOUT_SEC:-15}
+    ports:
+      - "${PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:${PORT:-8080}/api/v1/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

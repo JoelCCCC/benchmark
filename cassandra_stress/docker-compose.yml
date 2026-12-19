@@ -1,0 +1,25 @@
+services:
+  cassandra-stress-runner:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cassandra-stress-runner
+    restart: unless-stopped
+    environment:
+      PORT: ${PORT:-8081}
+      API_KEY: ${STRESS_RUNNER_API_KEY:-}
+      MAX_CONCURRENT_JOBS: ${MAX_CONCURRENT_JOBS:-1}
+      STRESS_BIN: /opt/cassandra/tools/bin/cassandra-stress
+      PROFILES_DIR: /profiles
+      # Optional JVM heap sizing for high-throughput stress workloads
+      JVM_OPTS: ${STRESS_JVM_OPTS:--Xms1G -Xmx2G}
+    ports:
+      - "${PORT:-8081}:8081"
+    volumes:
+      - ./profiles:/profiles:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:${PORT:-8081}/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

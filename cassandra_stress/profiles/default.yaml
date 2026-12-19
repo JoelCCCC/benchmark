@@ -1,0 +1,38 @@
+# Sample cassandra-stress user profile for custom schema benchmarking
+# Trigger with: operation="user", profile="default.yaml", profile_ops="ops(insert=1,read_by_id=1)"
+
+keyspace: benchmark_ks
+
+keyspace_definition: |
+  CREATE KEYSPACE IF NOT EXISTS benchmark_ks
+  WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3};
+
+table: events
+
+table_definition: |
+  CREATE TABLE IF NOT EXISTS events (
+    tenant_id text,
+    event_id uuid,
+    created_at timestamp,
+    payload blob,
+    PRIMARY KEY (tenant_id, event_id)
+  ) WITH CLUSTERING ORDER BY (event_id ASC);
+
+columnspec:
+  - name: tenant_id
+    size: fixed(16)
+    population: uniform(1..10000)
+  - name: event_id
+    cluster: uniform(1..1000)
+  - name: payload
+    size: gaussian(256..1024)
+
+insert:
+  partitions: fixed(1)
+  select: fixed(1)/1000
+  batchtype: UNLOGGED
+
+queries:
+  read_by_id:
+    cql: SELECT * FROM events WHERE tenant_id = ? LIMIT 10
+    fields: samerow
