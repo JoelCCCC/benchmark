@@ -26,6 +26,7 @@ func NewHandler(svc *orchestrator.Service) http.Handler {
 
 	mux.HandleFunc("GET /api/v1/health", h.handleHealth)
 	mux.HandleFunc("GET /api/v1/nodes/metrics", h.handleLiveNodeMetrics)
+	mux.HandleFunc("GET /api/v1/prometheus/targets", h.handlePrometheusTargets)
 	mux.HandleFunc("POST /api/v1/benchmarks", h.handleStartBenchmark)
 	mux.HandleFunc("GET /api/v1/benchmarks", h.handleListBenchmarks)
 	mux.HandleFunc("GET /api/v1/benchmarks/{id}", h.handleGetBenchmark)
@@ -64,6 +65,10 @@ func (h *Handler) handleLiveNodeMetrics(w http.ResponseWriter, r *http.Request) 
 		"sampled_at": time.Now().UTC(),
 		"nodes":      samples,
 	})
+}
+
+func (h *Handler) handlePrometheusTargets(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, h.svc.PrometheusTargets())
 }
 
 func (h *Handler) handleStartBenchmark(w http.ResponseWriter, r *http.Request) {

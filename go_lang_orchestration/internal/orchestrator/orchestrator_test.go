@@ -158,7 +158,7 @@ func TestOrchestratorEndToEndFlow(t *testing.T) {
 	stress := &fakeStressClient{}
 	collector := metrics.NewCollector(9100, 2*time.Second)
 
-	svc := New(repo, stress, collector, nodes, 250, 500*time.Millisecond)
+	svc := New(repo, stress, collector, nodes, 9100, 250, 500*time.Millisecond)
 
 	run, err := svc.StartBenchmark(context.Background(), models.BenchmarkRequest{
 		Name:      "3-node write test",
@@ -204,5 +204,25 @@ func TestOrchestratorEndToEndFlow(t *testing.T) {
 	}
 	if len(seenNodes) != 3 {
 		t.Errorf("expected metrics from all 3 Cassandra nodes, got %d", len(seenNodes))
+	}
+}
+
+func TestPrometheusTargets(t *testing.T) {
+	svc := New(newFakeRepo(), &fakeStressClient{}, metrics.NewCollector(9100, time.Second),
+		[]string{"10.0.1.41", "10.0.1.42", "10.0.1.43:9200"}, 9100, 1000, time.Second)
+
+	groups := svc.PrometheusTargets()
+	if len(groups) != 3 {
+		t.Fatalf("expected 3 target groups, got %d", len(groups))
+	}
+	wantTargets := []string{"10.0.1.41:9100", "10.0.1.42:9100", "10.0.1.43:9200"}
+	for i, want := range wantTargets {
+		if len(groups[i].Targets) != 1 || groups[i].Targets[0] != want {
+			t.Errorf("group %d target = %v, want [%s]", i, groups[i].Targets, want)
+		}
+		wantName := fmt.Sprintf("cassandra-node-%d", i+1)
+		if groups[i].Labels["node_name"] != wantName {
+			t.Errorf("group %d node_name = %q, want %q", i, groups[i].Labels["node_name"], wantName)
+		}
 	}
 }

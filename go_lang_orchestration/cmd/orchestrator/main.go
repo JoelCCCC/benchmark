@@ -40,6 +40,7 @@ func main() {
 		stress,
 		collector,
 		cfg.DefaultCassandraNodes,
+		cfg.NodeExporterPort,
 		cfg.DefaultMetricsPollIntervalMS,
 		cfg.StressPollInterval,
 	)

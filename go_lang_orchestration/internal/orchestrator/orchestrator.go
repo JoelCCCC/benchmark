@@ -42,6 +42,7 @@ type Service struct {
 	stress                StressClient
 	collector             MetricsCollector
 	defaultCassandraNodes []string
+	nodeExporterPort      int
 	defaultPollIntervalMS int
 	stressPollInterval    time.Duration
 
@@ -55,9 +56,13 @@ func New(
 	stress StressClient,
 	collector MetricsCollector,
 	defaultCassandraNodes []string,
+	nodeExporterPort int,
 	defaultPollIntervalMS int,
 	stressPollInterval time.Duration,
 ) *Service {
+	if nodeExporterPort <= 0 {
+		nodeExporterPort = 9100
+	}
 	if defaultPollIntervalMS < 250 {
 		defaultPollIntervalMS = 1000
 	}
@@ -69,6 +74,7 @@ func New(
 		stress:                stress,
 		collector:             collector,
 		defaultCassandraNodes: append([]string(nil), defaultCassandraNodes...),
+		nodeExporterPort:      nodeExporterPort,
 		defaultPollIntervalMS: defaultPollIntervalMS,
 		stressPollInterval:    stressPollInterval,
 		active:                make(map[string]*activeRun),
@@ -386,6 +392,50 @@ func (s *Service) ActiveRunCount() int {
 // DefaultCassandraNodes returns the configured Cassandra cluster node hosts.
 func (s *Service) DefaultCassandraNodes() []string {
 	return append([]string(nil), s.defaultCassandraNodes...)
+}
+
+// NodeExporterTarget formats a Cassandra node host into a host:port target for Prometheus scraping.
+func NodeExporterTarget(node string, defaultPort int) string {
+	node = strings.TrimSpace(node)
+	node = strings.TrimPrefix(node, "http://")
+	node = strings.TrimPrefix(node, "https://")
+	node = strings.TrimSuffix(node, "/metrics")
+	node = strings.TrimRight(node, "/")
+	if strings.Contains(node, ":") {
+		return node
+	}
+	if defaultPort <= 0 {
+		defaultPort = 9100
+	}
+	return fmt.Sprintf("%s:%d", node, defaultPort)
+}
+
+// NodeExporterPort returns the configured Prometheus node_exporter port.
+func (s *Service) NodeExporterPort() int {
+	return s.nodeExporterPort
+}
+
+// PrometheusTargetGroup matches the JSON format expected by Prometheus http_sd_configs.
+type PrometheusTargetGroup struct {
+	Targets []string          `json:"targets"`
+	Labels  map[string]string `json:"labels,omitempty"`
+}
+
+// PrometheusTargets returns the configured Cassandra nodes as Prometheus HTTP SD target groups.
+func (s *Service) PrometheusTargets() []PrometheusTargetGroup {
+	groups := make([]PrometheusTargetGroup, 0, len(s.defaultCassandraNodes))
+	for i, node := range s.defaultCassandraNodes {
+		target := NodeExporterTarget(node, s.nodeExporterPort)
+		groups = append(groups, PrometheusTargetGroup{
+			Targets: []string{target},
+			Labels: map[string]string{
+				"cluster":   "cassandra-ring",
+				"node_name": fmt.Sprintf("cassandra-node-%d", i+1),
+				"node_host": node,
+			},
+		})
+	}
+	return groups
 }
 
 // GetRunDetail fetches a benchmark run, stress metrics, and per-node CPU/RAM summary from Postgres.

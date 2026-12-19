@@ -1,0 +1,36 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  # Self-monitoring for the Prometheus server
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # 3-node CassandraDB ring (update with the private IPs of your 3 Cassandra EC2 instances)
+  - job_name: "cassandra-nodes"
+    scrape_interval: 5s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["10.0.1.41:9100"]
+        labels:
+          cluster: "cassandra-ring"
+          node_name: "cassandra-node-1"
+          node_host: "10.0.1.41"
+      - targets: ["10.0.1.42:9100"]
+        labels:
+          cluster: "cassandra-ring"
+          node_name: "cassandra-node-2"
+          node_host: "10.0.1.42"
+      - targets: ["10.0.1.43:9100"]
+        labels:
+          cluster: "cassandra-ring"
+          node_name: "cassandra-node-3"
+          node_host: "10.0.1.43"
+
+    # Optional: instead of static_configs above, you can dynamically discover nodes
+    # from the Go Orchestration EC2 instance:
+    # http_sd_configs:
+    #   - url: "http://<GO_ORCHESTRATOR_PRIVATE_IP>:8080/api/v1/prometheus/targets"
+    #     refresh_interval: 30s

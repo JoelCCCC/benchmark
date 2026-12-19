@@ -1,8 +1,8 @@
 # CassandraDB Benchmark Orchestration Platform
 
-A distributed benchmarking architecture split by EC2 instance to load-test a 3-node Apache Cassandra ring, capture real-time CPU & RAM consumption from every Cassandra node, and persist all results into PostgreSQL.
+A distributed benchmarking architecture split by EC2 instance to load-test a 3-node Apache Cassandra ring, capture real-time CPU & RAM consumption from every Cassandra node, monitor them continuously with Prometheus, and persist benchmark results into PostgreSQL.
 
-## System Architecture (6 EC2 Instances)
+## System Architecture
 
 ```text
                            ┌─────────────────────────────────────────┐
@@ -17,37 +17,43 @@ A distributed benchmarking architecture split by EC2 instance to load-test a 3-n
                  (X-API-Key)      │    (pgxpool)  │           │ (Prometheus node_exporter)
                                   ▼               ▼           ▼
           ┌─────────────────────────────┐  ┌─────────────┐  ┌─────────────────────────────┐
-          │  EC2 #3: cassandra_stress   │  │   EC2 #2:   │  │   EC2 #4, #5, #6 (Existing) │
-          │  • Go HTTP Stress Runner    │  │  postgresdb │  │   3-Node CassandraDB Ring   │
-          │  • cassandra-stress CLI     │  │  • PG 16    │  │   • Node 1 (:9042, :9100)   │
-          │  • Custom YAML profiles     │  │  • Schema   │  │   • Node 2 (:9042, :9100)   │
-          └──────────────┬──────────────┘  └─────────────┘  │   • Node 3 (:9042, :9100)   │
-                         │                                  └──────────────▲──────────────┘
-                         └────────────── CQL :9042 (load traffic) ─────────┘
+          │  EC2 #3: cassandra_stress   │  │   EC2 #2:   │  │  Existing 3-Node Ring       │
+          │  • Go HTTP Stress Runner    │  │  postgresdb │  │  CassandraDB EC2 Nodes      │
+          │  • cassandra-stress CLI     │  │  • PG 16    │  │  • Node 1 (:9042, :9100)    │
+          │  • Custom YAML profiles     │  │  • Schema   │  │  • Node 2 (:9042, :9100)    │
+          └──────────────┬──────────────┘  └─────────────┘  │  • Node 3 (:9042, :9100)    │
+                         │                                  └───────▲─────────────▲───────┘
+                         └──────────── CQL :9042 (load) ────────────┘             │
+                                                                                  │ HTTP :9090 -> :9100
+                                                             ┌────────────────────┴───────┐
+                                      Prometheus UI (:9090)► │  EC2 #4: prometheus        │
+                                                             │  • Continuous TSDB (5s)    │
+                                                             │  • PromQL & Web UI         │
+                                                             └────────────────────────────┘
 ```
 
 ## Project Structure (Separated by EC2 Instance)
 
 ```text
 .
-├── go_lang_orchestration/        # Deploy to EC2 #1 (Orchestrator / Service Layer)
+├── go_lang_orchestration/        # EC2 #1: Go Orchestration Service (:8080)
 │   ├── docker-compose.yml
 │   ├── Dockerfile
 │   ├── .env.example
 │   ├── cmd/orchestrator/main.go
 │   └── internal/
-│       ├── api/                  # REST API handlers
+│       ├── api/                  # REST API handlers (+ optional /api/v1/prometheus/targets)
 │       ├── config/               # Env configuration
 │       ├── metrics/              # Parallel Prometheus node_exporter CPU/RAM collector
 │       ├── models/               # Shared domain models
 │       ├── orchestrator/         # End-to-end benchmark lifecycle controller
 │       ├── storage/              # PostgreSQL repository (atomic post-test persistence)
 │       └── stressclient/         # HTTP client for EC2 #3 stress runner
-├── postgresdb/                   # Deploy to EC2 #2 (Persistent Storage)
+├── postgresdb/                   # EC2 #2: PostgreSQL Persistent Storage (:5432)
 │   ├── docker-compose.yml
 │   ├── .env.example
 │   └── init/001_schema.sql       # Auto-applied tables & v_node_resource_summary view
-├── cassandra_stress/             # Deploy to EC2 #3 (Load Generator)
+├── cassandra_stress/             # EC2 #3: Load Generator (:8081)
 │   ├── docker-compose.yml
 │   ├── Dockerfile                # Multi-stage: Go HTTP runner + cassandra:4.1 tools
 │   ├── .env.example
@@ -56,10 +62,14 @@ A distributed benchmarking architecture split by EC2 instance to load-test a 3-n
 │   └── internal/
 │       ├── parser/               # Parses cassandra-stress stdout into structured metrics
 │       └── runner/               # Job manager & safe CLI builder
+├── prometheus/                   # EC2 #4: Dedicated Prometheus Server (:9090)
+│   ├── docker-compose.yml
+│   ├── prometheus.yml            # Scrapes all 3 Cassandra nodes (:9100)
+│   └── .env.example
 └── README.md
 ```
 
-> **Note:** Your 3 CassandraDB ring nodes (EC2 #4, #5, #6) are assumed to already exist and are intentionally not provisioned here.
+> **Note:** Your 3 CassandraDB ring EC2 nodes are assumed to already exist and are intentionally not provisioned here. (If you prefer to save an EC2 instance, `prometheus/` can also be deployed alongside `go_lang_orchestration/` on EC2 #1 as a separate Compose stack.)
 
 ---
 
@@ -70,8 +80,9 @@ A distributed benchmarking architecture split by EC2 instance to load-test a 3-n
 | **EC2 #1 (`go_lang_orchestration`)** | `8080/tcp` | Your IP / VPN / Bastion | Benchmark REST API |
 | **EC2 #2 (`postgresdb`)** | `5432/tcp` | EC2 #1 Security Group | Persist runs & metrics |
 | **EC2 #3 (`cassandra_stress`)** | `8081/tcp` | EC2 #1 Security Group | Trigger & poll `cassandra-stress` |
-| **EC2 #4, #5, #6 (Cassandra Nodes)** | `9042/tcp` | EC2 #3 Security Group | CQL stress traffic |
-| **EC2 #4, #5, #6 (Cassandra Nodes)** | `9100/tcp` | EC2 #1 Security Group | Scrape `node_exporter` CPU & RAM |
+| **EC2 #4 (`prometheus`)** | `9090/tcp` | Your IP / VPN / Bastion | Prometheus Web UI & PromQL |
+| **CassandraDB Ring (3 EC2 Nodes)** | `9042/tcp` | EC2 #3 Security Group | CQL stress traffic |
+| **CassandraDB Ring (3 EC2 Nodes)** | `9100/tcp` | EC2 #1 & EC2 #4 Security Groups | Scrape `node_exporter` CPU & RAM |
 
 ---
 
@@ -92,16 +103,16 @@ docker run -d \
   --path.rootfs=/host
 ```
 
-Verify from EC2 #1:
+Verify from EC2 #1 or EC2 #4:
 ```bash
 curl -s http://<CASSANDRA_NODE_1_PRIVATE_IP>:9100/metrics | grep -E "node_memory_MemTotal_bytes|node_cpu_seconds_total" | head -n 5
 ```
 
 ---
 
-### Step 1: Deploy EC2 #2 (`postgresdb`)
+### Step 1: Deploy `postgresdb` (EC2 #2)
 
-Copy the `postgresdb/` directory to EC2 #2:
+Copy `postgresdb/` to EC2 #2:
 
 ```bash
 cd postgresdb
@@ -110,7 +121,7 @@ cp .env.example .env
 docker compose up -d
 ```
 
-PostgreSQL will automatically apply `init/001_schema.sql` on first boot, creating:
+PostgreSQL automatically applies `init/001_schema.sql` on first boot, creating:
 - `benchmark_runs`
 - `stress_results`
 - `node_resource_metrics`
@@ -118,9 +129,9 @@ PostgreSQL will automatically apply `init/001_schema.sql` on first boot, creatin
 
 ---
 
-### Step 2: Deploy EC2 #3 (`cassandra_stress`)
+### Step 2: Deploy `cassandra_stress` (EC2 #3)
 
-Copy the `cassandra_stress/` directory to EC2 #3:
+Copy `cassandra_stress/` to EC2 #3:
 
 ```bash
 cd cassandra_stress
@@ -136,27 +147,38 @@ curl http://localhost:8081/health
 
 ---
 
-### Step 3: Deploy EC2 #1 (`go_lang_orchestration`)
+### Step 3: Deploy `go_lang_orchestration` (EC2 #1)
 
-Copy the `go_lang_orchestration/` directory to EC2 #1:
+Copy `go_lang_orchestration/` to EC2 #1:
 
 ```bash
 cd go_lang_orchestration
 cp .env.example .env
 # Edit .env with the private IPs of EC2 #2 (Postgres), EC2 #3 (Stress Runner),
-# and EC2 #4/#5/#6 (the 3 Cassandra nodes), plus the matching STRESS_RUNNER_API_KEY
+# and your 3 Cassandra nodes, plus the matching STRESS_RUNNER_API_KEY
 docker compose up -d --build
 ```
 
-Verify connectivity to both PostgreSQL and the Cassandra-Stress EC2:
+Verify connectivity to PostgreSQL, `cassandra_stress`, and live CPU/RAM scraping across the 3 Cassandra nodes:
 ```bash
 curl http://localhost:8080/api/v1/health
-```
-
-Verify live CPU & RAM scraping from all 3 Cassandra nodes before running a test:
-```bash
 curl http://localhost:8080/api/v1/nodes/metrics
 ```
+
+---
+
+### Step 4: Deploy `prometheus` (EC2 #4)
+
+Copy `prometheus/` to EC2 #4:
+
+```bash
+cd prometheus
+cp .env.example .env
+# Edit prometheus.yml with the private IPs of your 3 Cassandra nodes
+docker compose up -d
+```
+
+Open `http://<PROMETHEUS_EC2_IP>:9090` and check **Status → Targets** to confirm all 3 Cassandra nodes are `UP`.
 
 ---
 
@@ -228,4 +250,28 @@ curl "http://<ORCHESTRATOR_IP>:8080/api/v1/benchmarks?limit=20&offset=0"
 
 # Cancel a running benchmark
 curl -X POST http://<ORCHESTRATOR_IP>:8080/api/v1/benchmarks/<RUN_ID>/cancel
+```
+
+---
+
+## Useful PromQL Queries (EC2 #4 — `:9090`)
+
+**CPU Usage % per Cassandra Node:**
+```promql
+100 - (avg by (node_name, node_host) (rate(node_cpu_seconds_total{job="cassandra-nodes",mode="idle"}[30s])) * 100)
+```
+
+**RAM Usage % per Cassandra Node:**
+```promql
+(1 - (node_memory_MemAvailable_bytes{job="cassandra-nodes"} / node_memory_MemTotal_bytes{job="cassandra-nodes"})) * 100
+```
+
+**RAM Used (GiB) per Cassandra Node:**
+```promql
+(node_memory_MemTotal_bytes{job="cassandra-nodes"} - node_memory_MemAvailable_bytes{job="cassandra-nodes"}) / 1024 / 1024 / 1024
+```
+
+**1-Minute Load Average per Cassandra Node:**
+```promql
+node_load1{job="cassandra-nodes"}
 ```
