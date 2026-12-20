@@ -33,11 +33,13 @@ type MetricsCollector interface {
 
 // CouchDBConfig holds optional CouchDB benchmark settings for the orchestrator.
 type CouchDBConfig struct {
-	StressClient    StressClient
-	DefaultNodes    []string
-	DefaultPort     int
-	DefaultUsername string
-	DefaultPassword string
+	StressClient     StressClient
+	MetricsCollector MetricsCollector
+	DefaultNodes     []string
+	DefaultPort      int
+	NodeExporterPort int
+	DefaultUsername  string
+	DefaultPassword  string
 }
 
 type activeRun struct {
@@ -49,16 +51,18 @@ type activeRun struct {
 // Service orchestrates benchmark runs across CassandraDB and CouchDB clusters, node_exporters, and PostgreSQL.
 type Service struct {
 	repo                  storage.Repository
-	cassandraStress       StressClient
-	couchdbStress         StressClient
-	collector             MetricsCollector
-	defaultCassandraNodes []string
-	defaultCouchDBNodes   []string
-	defaultCouchDBPort    int
-	defaultCouchDBUser    string
-	defaultCouchDBPass    string
-	nodeExporterPort      int
-	defaultPollIntervalMS int
+	cassandraStress         StressClient
+	couchdbStress           StressClient
+	collector               MetricsCollector
+	couchdbCollector        MetricsCollector
+	defaultCassandraNodes   []string
+	defaultCouchDBNodes     []string
+	defaultCouchDBPort      int
+	defaultCouchDBUser      string
+	defaultCouchDBPass      string
+	nodeExporterPort        int
+	couchdbNodeExporterPort int
+	defaultPollIntervalMS   int
 	stressPollInterval    time.Duration
 
 	mu     sync.RWMutex
@@ -85,26 +89,36 @@ func New(
 		stressPollInterval = 2 * time.Second
 	}
 	return &Service{
-		repo:                  repo,
-		cassandraStress:       cassandraStress,
-		collector:             collector,
-		defaultCassandraNodes: append([]string(nil), defaultCassandraNodes...),
-		defaultCouchDBPort:    5984,
-		nodeExporterPort:      nodeExporterPort,
-		defaultPollIntervalMS: defaultPollIntervalMS,
-		stressPollInterval:    stressPollInterval,
-		active:                make(map[string]*activeRun),
+		repo:                    repo,
+		cassandraStress:         cassandraStress,
+		collector:               collector,
+		couchdbCollector:        collector,
+		defaultCassandraNodes:   append([]string(nil), defaultCassandraNodes...),
+		defaultCouchDBPort:      5984,
+		nodeExporterPort:        nodeExporterPort,
+		couchdbNodeExporterPort: nodeExporterPort,
+		defaultPollIntervalMS:   defaultPollIntervalMS,
+		stressPollInterval:      stressPollInterval,
+		active:                  make(map[string]*activeRun),
 	}
 }
 
 // ConfigureCouchDB enables CouchDB benchmarking on this orchestrator service.
 func (s *Service) ConfigureCouchDB(cfg CouchDBConfig) {
 	s.couchdbStress = cfg.StressClient
+	if cfg.MetricsCollector != nil {
+		s.couchdbCollector = cfg.MetricsCollector
+	}
 	s.defaultCouchDBNodes = append([]string(nil), cfg.DefaultNodes...)
 	if cfg.DefaultPort > 0 {
 		s.defaultCouchDBPort = cfg.DefaultPort
 	} else {
 		s.defaultCouchDBPort = 5984
+	}
+	if cfg.NodeExporterPort > 0 {
+		s.couchdbNodeExporterPort = cfg.NodeExporterPort
+	} else {
+		s.couchdbNodeExporterPort = s.nodeExporterPort
 	}
 	s.defaultCouchDBUser = cfg.DefaultUsername
 	s.defaultCouchDBPass = cfg.DefaultPassword
@@ -237,7 +251,11 @@ func (s *Service) executeRun(ctx context.Context, run models.BenchmarkRun, req m
 	startedAt := time.Now().UTC()
 
 	// 1. Prime CPU counters across all target database nodes BEFORE stress begins
-	sess := s.collector.NewSession(run.ID, run.TargetNodes)
+	activeCollector := s.collector
+	if run.TargetDB == models.TargetDBCouchDB && s.couchdbCollector != nil {
+		activeCollector = s.couchdbCollector
+	}
+	sess := activeCollector.NewSession(run.ID, run.TargetNodes)
 	primeCtx, primeCancel := context.WithTimeout(ctx, 5*time.Second)
 	sess.Prime(primeCtx)
 	primeCancel()
@@ -561,8 +579,12 @@ func (s *Service) PrometheusTargets(targetFilter string) []PrometheusTargetGroup
 	}
 
 	if filter == "" || filter == "all" || filter == "couchdb" {
+		couchPort := s.couchdbNodeExporterPort
+		if couchPort <= 0 {
+			couchPort = s.nodeExporterPort
+		}
 		for i, node := range s.defaultCouchDBNodes {
-			target := NodeExporterTarget(node, s.nodeExporterPort)
+			target := NodeExporterTarget(node, couchPort)
 			groups = append(groups, PrometheusTargetGroup{
 				Targets: []string{target},
 				Labels: map[string]string{
@@ -596,20 +618,53 @@ func (s *Service) GetRunMetrics(ctx context.Context, runID, nodeHost string) ([]
 // LiveNodeMetrics probes the requested (or default for target) database nodes right now via node_exporter.
 // target accepts "", "cassandra", "couchdb", or "all".
 func (s *Service) LiveNodeMetrics(ctx context.Context, target string, nodes []string) []models.NodeMetricSample {
-	if len(nodes) == 0 {
-		switch strings.ToLower(strings.TrimSpace(target)) {
-		case "couchdb":
-			nodes = s.defaultCouchDBNodes
-		case "all":
-			nodes = append(append([]string(nil), s.defaultCassandraNodes...), s.defaultCouchDBNodes...)
-		default:
-			nodes = s.defaultCassandraNodes
+	t := strings.ToLower(strings.TrimSpace(target))
+	couchCollector := s.couchdbCollector
+	if couchCollector == nil {
+		couchCollector = s.collector
+	}
+
+	if len(nodes) > 0 {
+		if t == "couchdb" {
+			return couchCollector.LiveSnapshot(ctx, nodes, 500*time.Millisecond)
 		}
+		return s.collector.LiveSnapshot(ctx, nodes, 500*time.Millisecond)
 	}
-	if len(nodes) == 0 {
-		return nil
+
+	switch t {
+	case "couchdb":
+		if len(s.defaultCouchDBNodes) == 0 {
+			return nil
+		}
+		return couchCollector.LiveSnapshot(ctx, s.defaultCouchDBNodes, 500*time.Millisecond)
+	case "all":
+		var (
+			wg          sync.WaitGroup
+			cassSamples []models.NodeMetricSample
+			couchSamples []models.NodeMetricSample
+		)
+		if len(s.defaultCassandraNodes) > 0 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				cassSamples = s.collector.LiveSnapshot(ctx, s.defaultCassandraNodes, 500*time.Millisecond)
+			}()
+		}
+		if len(s.defaultCouchDBNodes) > 0 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				couchSamples = couchCollector.LiveSnapshot(ctx, s.defaultCouchDBNodes, 500*time.Millisecond)
+			}()
+		}
+		wg.Wait()
+		return append(cassSamples, couchSamples...)
+	default:
+		if len(s.defaultCassandraNodes) == 0 {
+			return nil
+		}
+		return s.collector.LiveSnapshot(ctx, s.defaultCassandraNodes, 500*time.Millisecond)
 	}
-	return s.collector.LiveSnapshot(ctx, nodes, 500*time.Millisecond)
 }
 
 // Health checks PostgreSQL and the configured stress runners (cassandra_stress and couchdb_stress).

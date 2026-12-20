@@ -306,8 +306,9 @@ func TestPrometheusTargetsMultiDB(t *testing.T) {
 	svc := New(newFakeRepo(), &fakeStressClient{}, metrics.NewCollector(9100, time.Second),
 		[]string{"10.0.1.41", "10.0.1.42", "10.0.1.43:9200"}, 9100, 1000, time.Second)
 	svc.ConfigureCouchDB(CouchDBConfig{
-		StressClient: &fakeStressClient{},
-		DefaultNodes: []string{"10.0.1.51", "10.0.1.52", "10.0.1.53"},
+		StressClient:     &fakeStressClient{},
+		DefaultNodes:     []string{"10.0.1.51", "10.0.1.52", "10.0.1.53"},
+		NodeExporterPort: 9201,
 	})
 
 	allGroups := svc.PrometheusTargets("")
@@ -332,6 +333,9 @@ func TestPrometheusTargetsMultiDB(t *testing.T) {
 	couchGroups := svc.PrometheusTargets("couchdb")
 	if len(couchGroups) != 3 {
 		t.Fatalf("expected 3 couchdb groups, got %d", len(couchGroups))
+	}
+	if couchGroups[0].Targets[0] != "10.0.1.51:9201" {
+		t.Errorf("expected couchdb node exporter target 10.0.1.51:9201, got %v", couchGroups[0].Targets)
 	}
 	if couchGroups[0].Labels["cluster"] != "couchdb-cluster" || couchGroups[0].Labels["node_name"] != "couchdb-node-1" {
 		t.Errorf("unexpected couchdb labels: %+v", couchGroups[0].Labels)

@@ -56,12 +56,18 @@ func main() {
 		if cfg.CouchDBStressRunnerURL != "" {
 			couchStress = stressclient.New(cfg.CouchDBStressRunnerURL, cfg.CouchDBStressRunnerAPIKey, cfg.HTTPClientTimeout)
 		}
+		couchCollector := collector
+		if cfg.CouchDBNodeExporterPort != cfg.NodeExporterPort {
+			couchCollector = metrics.NewCollector(cfg.CouchDBNodeExporterPort, 5*time.Second)
+		}
 		svc.ConfigureCouchDB(orchestrator.CouchDBConfig{
-			StressClient:    couchStress,
-			DefaultNodes:    cfg.DefaultCouchDBNodes,
-			DefaultPort:     cfg.DefaultCouchDBPort,
-			DefaultUsername: cfg.DefaultCouchDBUsername,
-			DefaultPassword: cfg.DefaultCouchDBPassword,
+			StressClient:     couchStress,
+			MetricsCollector: couchCollector,
+			DefaultNodes:     cfg.DefaultCouchDBNodes,
+			DefaultPort:      cfg.DefaultCouchDBPort,
+			NodeExporterPort: cfg.CouchDBNodeExporterPort,
+			DefaultUsername:  cfg.DefaultCouchDBUsername,
+			DefaultPassword:  cfg.DefaultCouchDBPassword,
 		})
 	}
 
@@ -72,8 +78,8 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("go orchestrator listening on :%s (cassandra_runner=%s, cassandra_nodes=%v, couchdb_runner=%s, couchdb_nodes=%v, node_exporter_port=%d)",
-			cfg.Port, cfg.StressRunnerURL, cfg.DefaultCassandraNodes, cfg.CouchDBStressRunnerURL, cfg.DefaultCouchDBNodes, cfg.NodeExporterPort)
+		log.Printf("go orchestrator listening on :%s (cassandra_runner=%s, cassandra_nodes=%v, cassandra_exporter_port=%d, couchdb_runner=%s, couchdb_nodes=%v, couchdb_exporter_port=%d)",
+			cfg.Port, cfg.StressRunnerURL, cfg.DefaultCassandraNodes, cfg.NodeExporterPort, cfg.CouchDBStressRunnerURL, cfg.DefaultCouchDBNodes, cfg.CouchDBNodeExporterPort)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("server error: %v", err)
 		}

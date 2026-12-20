@@ -22,6 +22,7 @@ type Config struct {
 	DefaultCouchDBUsername       string
 	DefaultCouchDBPassword       string
 	NodeExporterPort             int
+	CouchDBNodeExporterPort      int
 	DefaultMetricsPollIntervalMS int
 	StressPollInterval           time.Duration
 	HTTPClientTimeout            time.Duration
@@ -48,6 +49,7 @@ func Load() (Config, error) {
 		DefaultCouchDBUsername:       strings.TrimSpace(os.Getenv("COUCHDB_USERNAME")),
 		DefaultCouchDBPassword:       os.Getenv("COUCHDB_PASSWORD"),
 		NodeExporterPort:             envIntOrDefault("NODE_EXPORTER_PORT", 9100),
+		CouchDBNodeExporterPort:      envIntOrDefault("COUCHDB_NODE_EXPORTER_PORT", envIntOrDefault("NODE_EXPORTER_PORT", 9100)),
 		DefaultMetricsPollIntervalMS: envIntOrDefault("DEFAULT_METRICS_POLL_INTERVAL_MS", 1000),
 		StressPollInterval:           time.Duration(envIntOrDefault("STRESS_POLL_INTERVAL_MS", 2000)) * time.Millisecond,
 		HTTPClientTimeout:            time.Duration(envIntOrDefault("HTTP_CLIENT_TIMEOUT_SEC", 15)) * time.Second,
