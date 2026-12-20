@@ -318,6 +318,30 @@
       .grid-3 { grid-template-columns: 1fr; }
     }
 
+    .db-switcher {
+      display: inline-flex;
+      align-items: center;
+      background: #0c1224;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 3px;
+      gap: 3px;
+    }
+    .db-tab {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--muted);
+      padding: 6px 13px;
+      border-radius: 7px;
+      font-size: 0.82rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .db-tab:hover { color: var(--text); background: rgba(255,255,255,0.04); }
+    .db-tab.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
+    .db-tab.active[data-db="couchdb"] { background: #c2410c; border-color: #fb923c; color: #fff; }
+
     .hidden { display: none !important; }
     .muted { color: var(--muted); }
     .num { font-variant-numeric: tabular-nums; }
@@ -327,6 +351,11 @@
   <header>
     <div class="brand">
       <h1>NoSQL Benchmark Dashboard</h1>
+      <div class="db-switcher" role="tablist" aria-label="Database view selector">
+        <button class="db-tab active" data-db="all">All DBs</button>
+        <button class="db-tab" data-db="cassandra">CassandraDB Only</button>
+        <button class="db-tab" data-db="couchdb">CouchDB Only</button>
+      </div>
       <div class="pills">
         <span class="pill"><span id="dot-pg" class="dot"></span>Postgres</span>
         <span class="pill"><span id="dot-stress" class="dot"></span>cassandra-stress</span>
@@ -344,19 +373,14 @@
   <main>
     <div id="banner" class="banner"></div>
 
-    <!-- Live Node Metrics Panel (always visible on load to reflect current/resized server specs) -->
+    <!-- Live Node Metrics Panel (auto-scoped to active DB view) -->
     <section id="live-panel" class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">Live Server Resource Consumption (node_exporter :9100) <span id="live-tier-badge" class="badge tier" style="margin-left:6px;vertical-align:middle;">Detecting...</span></h2>
+          <h2 id="live-title" class="card-title">Live Server Resource Consumption <span id="live-tier-badge" class="badge tier" style="margin-left:6px;vertical-align:middle;">Detecting...</span></h2>
           <div id="live-ts" class="card-sub">Sampling current cluster CPU &amp; RAM...</div>
         </div>
         <div class="actions">
-          <select id="live-target" class="btn sm">
-            <option value="all">All Nodes</option>
-            <option value="cassandra">CassandraDB</option>
-            <option value="couchdb">CouchDB</option>
-          </select>
           <label class="card-sub" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
             <input type="checkbox" id="chk-live-auto" /> Auto (5s)
           </label>
@@ -472,32 +496,34 @@
       </form>
     </section>
 
+    <!-- Complete Benchmark Stats & Server Resource Consumption Summary (4 GB+ only, excludes old 2 GB tests) -->
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 id="summary-title" class="card-title">Benchmark Stats &amp; Server Resource Consumption (4 GB+ Nodes)</h2>
+          <div class="card-sub">Latest completed run per operation with throughput, full latency percentiles, CPU, RAM, and load (old ~2 GB runs excluded)</div>
+        </div>
+        <div class="actions">
+          <select id="filter-op" class="btn sm">
+            <option value="all">All Ops</option>
+            <option value="write">Write</option>
+            <option value="read">Read</option>
+            <option value="mixed">Mixed</option>
+            <option value="bulk_write">Bulk Write</option>
+          </select>
+        </div>
+      </div>
+      <div id="tier-summary-grid" class="grid-3" style="margin-bottom: 16px;"></div>
+      <div class="chart-box"><canvas id="chart-resource-compare"></canvas></div>
+    </section>
+
     <!-- Cross-Run Comparison Charts -->
     <section class="grid-2">
       <div class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">Throughput Comparison (Completed Runs)</h2>
-            <div class="card-sub">Operations/sec across recent CassandraDB &amp; CouchDB runs</div>
-          </div>
-          <div class="actions">
-            <select id="filter-db" class="btn sm">
-              <option value="all">All DBs</option>
-              <option value="cassandra">CassandraDB</option>
-              <option value="couchdb">CouchDB</option>
-            </select>
-            <select id="filter-tier" class="btn sm">
-              <option value="all">All RAM Tiers</option>
-              <option value="~4 GB">~4 GB</option>
-              <option value="~2 GB">~2 GB</option>
-            </select>
-            <select id="filter-op" class="btn sm">
-              <option value="all">All Ops</option>
-              <option value="write">Write</option>
-              <option value="read">Read</option>
-              <option value="mixed">Mixed</option>
-              <option value="bulk_write">Bulk Write</option>
-            </select>
+            <h2 id="throughput-title" class="card-title">Throughput Comparison (Completed 4 GB+ Runs)</h2>
+            <div class="card-sub">Operations/sec across recent runs (old ~2 GB runs excluded)</div>
           </div>
         </div>
         <div class="chart-box"><canvas id="chart-throughput"></canvas></div>
@@ -514,26 +540,17 @@
       </div>
     </section>
 
-    <!-- Server Resource Consumption by RAM Tier (2 GB vs 4 GB Resize Comparison) -->
-    <section class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">Server Resource Consumption by RAM Tier (Before vs. After Resize)</h2>
-          <div class="card-sub">Aggregated CPU &amp; RAM usage grouped by database and detected node RAM tier (e.g., ~2 GB vs ~4 GB)</div>
-        </div>
-      </div>
-      <div id="tier-summary-grid" class="grid-3" style="margin-bottom: 16px;"></div>
-      <div class="chart-box"><canvas id="chart-resource-compare"></canvas></div>
-    </section>
-
     <!-- All Runs Table -->
     <section class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">Benchmark Runs History (PostgreSQL)</h2>
-          <div class="card-sub">Click any row to inspect 1-second per-node CPU &amp; RAM charts below</div>
+          <h2 id="runs-title" class="card-title">Benchmark Runs History (4 GB+ Runs)</h2>
+          <div class="card-sub">Click any row to inspect 1-second per-node CPU, RAM &amp; Load charts below (old ~2 GB runs hidden)</div>
         </div>
         <div class="actions">
+          <label class="card-sub" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="chk-with-metrics" checked /> With CPU/RAM metrics only
+          </label>
           <label class="card-sub" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
             <input type="checkbox" id="chk-completed-only" /> Completed only
           </label>
@@ -647,6 +664,7 @@
   <script>
     const NODE_COLORS = ['#38bdf8', '#22c55e', '#f59e0b', '#a78bfa', '#f472b6', '#fb7185'];
     const state = {
+      activeDB: 'all', // 'all' | 'cassandra' | 'couchdb'
       runs: [],
       detailsById: {},
       selectedId: null,
@@ -700,6 +718,34 @@
       return totals.reduce((a, b) => a + b, 0) / totals.length;
     }
 
+    // Exclude legacy ~2 GB (t3.small ~1.91 GB) runs completely across the dashboard
+    function isOld2GBRun(detail) {
+      const avgGB = detectRamAvgGB(detail);
+      return avgGB > 0 && avgGB < 2.5;
+    }
+
+    function hasNodeMetrics(detail) {
+      return detectRamAvgGB(detail) > 0;
+    }
+
+    function dbDisplayName(db) {
+      if (db === 'cassandra') return 'CassandraDB';
+      if (db === 'couchdb') return 'CouchDB';
+      return 'CassandraDB & CouchDB';
+    }
+
+    function runMatchesScope(run) {
+      const db = run.target_db || 'cassandra';
+      if (state.activeDB !== 'all' && db !== state.activeDB) return false;
+      const d = state.detailsById[run.id];
+      if (isOld2GBRun(d)) return false;
+      const requireMetrics = document.getElementById('chk-with-metrics')?.checked;
+      if (requireMetrics && run.status !== 'running' && run.status !== 'pending' && !hasNodeMetrics(d)) {
+        return false;
+      }
+      return true;
+    }
+
     async function apiJSON(url, opts) {
       const res = await fetch(url, opts);
       const data = await res.json().catch(() => ({}));
@@ -732,34 +778,30 @@
       }
     }
 
-    function syncTierFilterOptions() {
-      const sel = document.getElementById('filter-tier');
-      const current = sel.value || 'all';
-      const found = new Set(['~4 GB', '~2 GB']);
-      state.runs.forEach(r => {
-        const t = detectRamTier(state.detailsById[r.id]);
-        if (t && t !== '—') found.add(t);
+    function updateScopeHeadings() {
+      const label = dbDisplayName(state.activeDB);
+      document.getElementById('summary-title').textContent = `${label} — Benchmark Stats & Server Resource Consumption (4 GB+ Nodes)`;
+      document.getElementById('throughput-title').textContent = `${label} — Throughput Comparison (Completed 4 GB+ Runs)`;
+      document.getElementById('runs-title').textContent = `${label} — Benchmark Runs History (4 GB+ Runs)`;
+      document.querySelectorAll('.db-tab').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.db === state.activeDB);
       });
-      if (state.liveTier && state.liveTier !== '—') found.add(state.liveTier);
-      const sorted = Array.from(found).sort((a, b) => parseInt(b.replace(/\D/g, ''), 10) - parseInt(a.replace(/\D/g, ''), 10));
-      sel.innerHTML = '<option value="all">All RAM Tiers</option>' +
-        sorted.map(t => `<option value="${escapeHTML(t)}">${escapeHTML(t)}</option>`).join('');
-      sel.value = sorted.includes(current) ? current : 'all';
     }
 
     async function loadAll(silent = false) {
       if (!silent) showBanner('');
+      updateScopeHeadings();
       await refreshHealth();
       // Sample live nodes in parallel so resized 4 GB server specs appear immediately
       const livePromise = !document.getElementById('live-panel').classList.contains('hidden')
         ? loadLiveMetrics(silent)
         : Promise.resolve();
       try {
-        const list = await apiJSON('/api/v1/benchmarks?limit=50');
+        const list = await apiJSON('/api/v1/benchmarks?limit=100');
         state.runs = list.runs || [];
 
-        // Fetch details for up to 30 most recent runs in parallel so comparison charts & table have full stats
-        const toFetch = state.runs.slice(0, 30);
+        // Fetch details for up to 50 most recent runs in parallel so filtering out old 2 GB runs leaves full 4 GB+ data
+        const toFetch = state.runs.slice(0, 50);
         await Promise.all([
           livePromise,
           ...toFetch.map(async (r) => {
@@ -769,24 +811,28 @@
           })
         ]);
 
-        syncTierFilterOptions();
-        renderComparisonCharts();
-        renderTierResourceComparison();
-        renderRunsTable();
-
-        // Auto-select latest completed run matching live RAM tier (e.g. ~4 GB) if available, else newest completed/any run
-        if (!state.selectedId && state.runs.length > 0) {
-          const completedRuns = state.runs.filter(r => r.status === 'completed');
-          const matchingLiveTier = state.liveTier
-            ? completedRuns.find(r => detectRamTier(state.detailsById[r.id]) === state.liveTier)
-            : null;
-          const pick = matchingLiveTier || completedRuns[0] || state.runs[0];
-          await selectRun(pick.id);
-        } else if (state.selectedId) {
-          await selectRun(state.selectedId);
-        }
+        renderAllViews();
       } catch (err) {
         showBanner(`Failed to load benchmarks: ${err.message}`, 'err');
+      }
+    }
+
+    async function renderAllViews() {
+      updateScopeHeadings();
+      renderComparisonCharts();
+      renderTierResourceComparison();
+      renderRunsTable();
+
+      const scopedRuns = state.runs.filter(runMatchesScope);
+      const curr = scopedRuns.find(r => r.id === state.selectedId);
+      if (curr) {
+        await selectRun(curr.id);
+      } else if (scopedRuns.length > 0) {
+        const pick = scopedRuns.find(r => r.status === 'completed') || scopedRuns[0];
+        await selectRun(pick.id);
+      } else {
+        state.selectedId = null;
+        document.getElementById('detail-section').classList.add('hidden');
       }
     }
 
@@ -798,15 +844,13 @@
     }
 
     function getFilteredCompletedDetails() {
-      const dbFilter = document.getElementById('filter-db').value;
-      const tierFilter = document.getElementById('filter-tier').value;
       const opFilter = document.getElementById('filter-op').value;
       return state.runs
         .filter(r => r.status === 'completed')
-        .filter(r => dbFilter === 'all' || (r.target_db || 'cassandra') === dbFilter)
+        .filter(runMatchesScope)
         .filter(r => opFilter === 'all' || r.operation === opFilter)
         .map(r => state.detailsById[r.id])
-        .filter(d => d && (tierFilter === 'all' || detectRamTier(d) === tierFilter));
+        .filter(Boolean);
     }
 
     function renderComparisonCharts() {
@@ -891,82 +935,87 @@
 
     function renderTierResourceComparison() {
       const grid = document.getElementById('tier-summary-grid');
-      const details = getFilteredCompletedDetails().filter(d => (d.node_summaries || []).length > 0);
+      const details = getFilteredCompletedDetails();
 
-      // Group by DB + RAM Tier (e.g., cassandra|~4 GB vs cassandra|~2 GB)
-      const groups = {};
+      // Latest completed 4 GB+ run per (database + operation) so all stats & resource consumption are immediately visible
+      const latestByKey = {};
       details.forEach(d => {
         const db = d.run.target_db || 'cassandra';
-        const tier = detectRamTier(d);
-        const key = `${db}|${tier}`;
-        if (!groups[key]) {
-          groups[key] = { db, tier, runs: 0, avgCpus: [], maxCpus: [], peakRamGBs: [], peakRamPcts: [], totalRamGBs: [], opRates: [], p99s: [] };
+        const op = d.run.operation || 'unknown';
+        const key = `${db}|${op}`;
+        if (!latestByKey[key]) {
+          latestByKey[key] = d; // state.runs is newest-first
         }
-        const g = groups[key];
-        g.runs++;
-        const nodes = d.node_summaries || [];
-        const avgCpuVals = nodes.map(n => n.avg_cpu_percent).filter(v => v != null);
-        const maxCpuVals = nodes.map(n => n.max_cpu_percent).filter(v => v != null);
-        const maxRamGBVals = nodes.map(n => bytesToGB(n.max_ram_used_bytes)).filter(v => v != null);
-        const maxRamPctVals = nodes.map(n => n.max_ram_percent).filter(v => v != null);
-        const totRamGBVals = nodes.map(n => bytesToGB(n.ram_total_bytes)).filter(v => v != null);
-        if (avgCpuVals.length) g.avgCpus.push(avgCpuVals.reduce((a, b) => a + b, 0) / avgCpuVals.length);
-        if (maxCpuVals.length) g.maxCpus.push(Math.max(...maxCpuVals));
-        if (maxRamGBVals.length) g.peakRamGBs.push(Math.max(...maxRamGBVals));
-        if (maxRamPctVals.length) g.peakRamPcts.push(Math.max(...maxRamPctVals));
-        if (totRamGBVals.length) g.totalRamGBs.push(totRamGBVals.reduce((a, b) => a + b, 0) / totRamGBVals.length);
-        if (d.stress_result?.op_rate > 0) g.opRates.push(d.stress_result.op_rate);
-        if (d.stress_result?.latency_p99_ms > 0) g.p99s.push(d.stress_result.latency_p99_ms);
       });
 
-      const mean = arr => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null;
-      const entries = Object.values(groups).sort((a, b) => {
-        if (a.db !== b.db) return a.db.localeCompare(b.db);
-        return parseInt(b.tier.replace(/\D/g, ''), 10) - parseInt(a.tier.replace(/\D/g, ''), 10);
+      const opOrder = { write: 1, bulk_write: 2, read: 3, mixed: 4 };
+      const entries = Object.values(latestByKey).sort((a, b) => {
+        const dbA = a.run.target_db || 'cassandra';
+        const dbB = b.run.target_db || 'cassandra';
+        if (dbA !== dbB) return dbA.localeCompare(dbB);
+        return (opOrder[a.run.operation] || 99) - (opOrder[b.run.operation] || 99);
       });
 
       if (!entries.length) {
-        grid.innerHTML = '<div class="muted">No completed runs with node resource metrics match the active filters yet.</div>';
+        grid.innerHTML = `<div class="muted">No completed 4 GB+ runs found for ${escapeHTML(dbDisplayName(state.activeDB))}. (Uncheck "With CPU/RAM metrics only" below if viewing runs recorded without node_exporter.)</div>`;
       } else {
-        grid.innerHTML = entries.map(g => {
-          const avgCpu = mean(g.avgCpus);
-          const peakCpu = g.maxCpus.length ? Math.max(...g.maxCpus) : null;
-          const peakRamGB = g.peakRamGBs.length ? Math.max(...g.peakRamGBs) : null;
-          const peakRamPct = g.peakRamPcts.length ? Math.max(...g.peakRamPcts) : null;
-          const totalRamGB = mean(g.totalRamGBs);
-          const avgOpRate = mean(g.opRates);
-          const avgP99 = mean(g.p99s);
+        grid.innerHTML = entries.map(d => {
+          const r = d.run;
+          const db = r.target_db || 'cassandra';
+          const sr = d.stress_result || {};
+          const nodes = d.node_summaries || [];
+          const tier = detectRamTier(d);
+          const avgCpuVals = nodes.map(n => n.avg_cpu_percent).filter(v => v != null);
+          const maxCpuVals = nodes.map(n => n.max_cpu_percent).filter(v => v != null);
+          const avgRamGBVals = nodes.map(n => bytesToGB(n.avg_ram_used_bytes)).filter(v => v != null);
+          const maxRamGBVals = nodes.map(n => bytesToGB(n.max_ram_used_bytes)).filter(v => v != null);
+          const maxRamPctVals = nodes.map(n => n.max_ram_percent).filter(v => v != null);
+          const totRamGBVals = nodes.map(n => bytesToGB(n.ram_total_bytes)).filter(v => v != null);
+          const loadVals = nodes.map(n => n.avg_load_1m).filter(v => v != null);
+
+          const avgCpu = avgCpuVals.length ? avgCpuVals.reduce((a, b) => a + b, 0) / avgCpuVals.length : null;
+          const peakCpu = maxCpuVals.length ? Math.max(...maxCpuVals) : null;
+          const avgRamGB = avgRamGBVals.length ? avgRamGBVals.reduce((a, b) => a + b, 0) / avgRamGBVals.length : null;
+          const peakRamGB = maxRamGBVals.length ? Math.max(...maxRamGBVals) : null;
+          const peakRamPct = maxRamPctVals.length ? Math.max(...maxRamPctVals) : null;
+          const totalRamGB = totRamGBVals.length ? totRamGBVals.reduce((a, b) => a + b, 0) / totRamGBVals.length : null;
+          const avgLoad = loadVals.length ? loadVals.reduce((a, b) => a + b, 0) / loadVals.length : null;
           const fillClass = peakRamPct >= 85 ? 'high' : (peakRamPct >= 65 ? 'warn' : '');
+
           return `
-            <div class="kpi">
+            <div class="kpi" style="cursor:pointer;" onclick="selectRun('${r.id}')">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
                 <div>
-                  <span class="badge db-${escapeHTML(g.db)}">${escapeHTML(g.db)}</span>
-                  <span class="badge tier" style="margin-left:4px;">${escapeHTML(g.tier)}</span>
+                  <span class="badge db-${escapeHTML(db)}">${escapeHTML(db)}</span>
+                  <span class="badge op" style="margin-left:4px;">${escapeHTML(r.operation)}</span>
+                  ${tier !== '—' ? `<span class="badge tier" style="margin-left:4px;">${escapeHTML(tier)}</span>` : ''}
                 </div>
-                <span class="card-sub">${g.runs} run${g.runs === 1 ? '' : 's'}</span>
+                <span class="card-sub">${fmtTime(r.created_at)}</span>
               </div>
-              <div class="kpi-val num" style="font-size:1.2rem;margin-top:8px;">
-                CPU: ${fmtNum(avgCpu)}% avg <span class="muted" style="font-size:0.85rem;font-weight:500;">(peak ${fmtNum(peakCpu)}%)</span>
+              <div class="kpi-val num" style="font-size:1.3rem;margin-top:8px;">
+                ${sr.op_rate ? fmtInt(sr.op_rate) + ' op/s' : '—'}
+                <span class="muted" style="font-size:0.78rem;font-weight:500;">(${sr.total_operations ? fmtInt(sr.total_operations) + ' ops' : '—'}, ${sr.total_errors != null ? fmtInt(sr.total_errors) + ' err' : '—'})</span>
               </div>
               <div class="kpi-sub num" style="margin-top:4px;">
-                Peak RAM: <strong>${fmtNum(peakRamGB, 2)} / ${fmtNum(totalRamGB, 2)} GB</strong> (${fmtNum(peakRamPct, 1)}%)
+                Latency: Mean <strong>${fmtNum(sr.latency_mean_ms)}</strong> • Med ${fmtNum(sr.latency_median_ms)} • p95 ${fmtNum(sr.latency_p95_ms)} • p99 <strong>${fmtNum(sr.latency_p99_ms)}</strong> • p99.9 ${fmtNum(sr.latency_p999_ms)} ms
+              </div>
+              <div class="kpi-sub num" style="margin-top:6px;">
+                CPU: <strong>${avgCpu != null ? fmtNum(avgCpu) + '%' : '—'}</strong> avg / ${peakCpu != null ? fmtNum(peakCpu) + '%' : '—'} peak • Load: ${avgLoad != null ? fmtNum(avgLoad, 2) : '—'}
+              </div>
+              <div class="kpi-sub num" style="margin-top:3px;">
+                RAM: Avg ${avgRamGB != null ? fmtNum(avgRamGB, 2) + ' GB' : '—'} • Peak <strong>${peakRamGB != null ? fmtNum(peakRamGB, 2) : '—'} / ${totalRamGB != null ? fmtNum(totalRamGB, 2) : '—'} GB</strong> (${peakRamPct != null ? fmtNum(peakRamPct, 1) + '%' : '—'})
               </div>
               <div class="meter"><div class="meter-fill ${fillClass}" style="width:${Math.min(100, Math.max(0, peakRamPct || 0))}%"></div></div>
-              <div class="kpi-sub num" style="margin-top:6px;">
-                Avg Throughput: ${avgOpRate != null ? fmtInt(avgOpRate) + ' op/s' : '—'} • Avg p99: ${avgP99 != null ? fmtNum(avgP99) + ' ms' : '—'}
-              </div>
             </div>
           `;
         }).join('');
       }
 
       if (typeof Chart === 'undefined') return;
-      const chartRuns = details.slice(0, 12).reverse();
+      const chartRuns = details.filter(hasNodeMetrics).slice(0, 12).reverse();
       const labels = chartRuns.map(d => {
         const dbTag = (d.run.target_db || 'cassandra') === 'couchdb' ? 'CouchDB' : 'Cass';
-        const tier = detectRamTier(d);
-        return `[${dbTag} ${tier}] ${d.run.name}`;
+        return state.activeDB === 'all' ? `[${dbTag}] ${d.run.name}` : d.run.name;
       });
       const avgCpuData = chartRuns.map(d => {
         const vals = (d.node_summaries || []).map(n => n.avg_cpu_percent).filter(v => v != null);
@@ -975,6 +1024,10 @@
       const peakCpuData = chartRuns.map(d => {
         const vals = (d.node_summaries || []).map(n => n.max_cpu_percent).filter(v => v != null);
         return vals.length ? Number(Math.max(...vals).toFixed(2)) : 0;
+      });
+      const avgRamPctData = chartRuns.map(d => {
+        const vals = (d.node_summaries || []).map(n => n.avg_ram_percent).filter(v => v != null);
+        return vals.length ? Number((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(2)) : 0;
       });
       const peakRamPctData = chartRuns.map(d => {
         const vals = (d.node_summaries || []).map(n => n.max_ram_percent).filter(v => v != null);
@@ -989,6 +1042,7 @@
           datasets: [
             { label: 'Cluster Avg CPU (%)', data: avgCpuData, backgroundColor: '#38bdf8', borderRadius: 4 },
             { label: 'Peak Node CPU (%)', data: peakCpuData, backgroundColor: '#f59e0b', borderRadius: 4 },
+            { label: 'Cluster Avg RAM (%)', data: avgRamPctData, backgroundColor: '#22c55e', borderRadius: 4 },
             { label: 'Peak Node RAM (%)', data: peakRamPctData, backgroundColor: '#f472b6', borderRadius: 4 }
           ]
         },
@@ -1009,12 +1063,9 @@
 
     function renderRunsTable() {
       const tbody = document.getElementById('runs-tbody');
-      const dbFilter = document.getElementById('filter-db').value;
-      const tierFilter = document.getElementById('filter-tier').value;
       const onlyDone = document.getElementById('chk-completed-only').checked;
       const rows = state.runs
-        .filter(r => dbFilter === 'all' || (r.target_db || 'cassandra') === dbFilter)
-        .filter(r => tierFilter === 'all' || detectRamTier(state.detailsById[r.id]) === tierFilter)
+        .filter(runMatchesScope)
         .filter(r => !onlyDone || r.status === 'completed');
 
       if (!rows.length) {
@@ -1277,11 +1328,13 @@
     }
 
     async function loadLiveMetrics(silent = false) {
-      const target = document.getElementById('live-target').value || 'all';
+      const target = state.activeDB || 'all';
       const grid = document.getElementById('live-grid');
       const tierBadge = document.getElementById('live-tier-badge');
+      const liveTitle = document.getElementById('live-title');
+      liveTitle.firstChild.textContent = `${dbDisplayName(target)} — Live Server Resource Consumption `;
       if (!silent) {
-        grid.innerHTML = `<div class="muted">Sampling ${escapeHTML(target)} cluster nodes...</div>`;
+        grid.innerHTML = `<div class="muted">Sampling ${escapeHTML(dbDisplayName(target))} nodes...</div>`;
       }
       try {
         const data = await apiJSON(`/api/v1/nodes/metrics?target=${encodeURIComponent(target)}`);
@@ -1294,7 +1347,7 @@
           state.liveTierAvgGB = avgGB;
         }
         tierBadge.textContent = detectedTier !== '—' ? `${detectedTier} (${fmtNum(avgGB, 2)} GB/node)` : 'Unknown RAM';
-        document.getElementById('live-ts').textContent = `Target: ${data.target || target} • ${nodes.length} node${nodes.length === 1 ? '' : 's'} • Sampled at ${fmtTime(data.sampled_at)}`;
+        document.getElementById('live-ts').textContent = `Cluster: ${dbDisplayName(target)} • ${nodes.length} node${nodes.length === 1 ? '' : 's'} • Sampled at ${fmtTime(data.sampled_at)}`;
 
         grid.innerHTML = nodes.map(n => {
           const dbTag = hostClusterTag(n.node_host);
@@ -1350,30 +1403,28 @@
       }
     }
 
-    function applyFiltersAndSelect() {
-      renderComparisonCharts();
-      renderTierResourceComparison();
-      renderRunsTable();
-      // If current selection no longer matches the selected DB/RAM tier filter, auto-select the newest matching run
-      const dbFilter = document.getElementById('filter-db').value;
-      const tierFilter = document.getElementById('filter-tier').value;
-      const matchesFilter = (r) =>
-        (dbFilter === 'all' || (r.target_db || 'cassandra') === dbFilter) &&
-        (tierFilter === 'all' || detectRamTier(state.detailsById[r.id]) === tierFilter);
-      const curr = state.runs.find(r => r.id === state.selectedId);
-      if (!curr || !matchesFilter(curr)) {
-        const next = state.runs.find(r => r.status === 'completed' && matchesFilter(r)) || state.runs.find(matchesFilter);
-        if (next) selectRun(next.id);
+    async function setActiveDB(db) {
+      state.activeDB = db;
+      // Sync New Benchmark form default target when switching to a single-DB view
+      if (db === 'cassandra' || db === 'couchdb') {
+        document.getElementById('f-target-db').value = db;
+        syncNewFormFields();
       }
+      const tasks = [renderAllViews()];
+      if (!document.getElementById('live-panel').classList.contains('hidden')) {
+        tasks.push(loadLiveMetrics(false));
+      }
+      await Promise.all(tasks);
     }
 
     // Event bindings
+    document.querySelectorAll('.db-tab').forEach(btn => {
+      btn.onclick = () => setActiveDB(btn.dataset.db);
+    });
     document.getElementById('btn-refresh').onclick = () => loadAll();
-    document.getElementById('filter-db').onchange = applyFiltersAndSelect;
-    document.getElementById('filter-tier').onchange = applyFiltersAndSelect;
     document.getElementById('filter-op').onchange = () => { renderComparisonCharts(); renderTierResourceComparison(); };
+    document.getElementById('chk-with-metrics').onchange = () => renderAllViews();
     document.getElementById('chk-completed-only').onchange = () => renderRunsTable();
-    document.getElementById('live-target').onchange = () => loadLiveMetrics(false);
     document.getElementById('chk-live-auto').onchange = (e) => {
       if (e.target.checked) {
         loadLiveMetrics(true);
