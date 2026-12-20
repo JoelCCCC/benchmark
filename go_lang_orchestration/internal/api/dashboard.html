@@ -1,0 +1,1061 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CassandraDB Benchmark Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #131a2e;
+      --panel-2: #1a233d;
+      --border: #263252;
+      --text: #e6ecf8;
+      --muted: #93a4c4;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #a78bfa;
+      --pink: #f472b6;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(11, 16, 32, 0.92);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 1.15rem;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+    }
+    .pills {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+    .dot.ok { background: var(--green); box-shadow: 0 0 8px rgba(34,197,94,0.6); }
+    .dot.warn { background: var(--amber); }
+    .dot.err { background: var(--red); }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    button, select, input {
+      font: inherit;
+      color: var(--text);
+    }
+    .btn {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      padding: 7px 13px;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .btn:hover { background: #222e4f; border-color: #3a4c7a; }
+    .btn.primary {
+      background: #0284c7;
+      border-color: #0ea5e9;
+      color: #fff;
+    }
+    .btn.primary:hover { background: #0369a1; }
+    .btn.danger {
+      background: rgba(239, 68, 68, 0.15);
+      border-color: rgba(239, 68, 68, 0.5);
+      color: #fca5a5;
+    }
+    .btn.danger:hover { background: rgba(239, 68, 68, 0.25); }
+    .btn.sm { padding: 4px 9px; font-size: 0.78rem; }
+    .btn.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
+
+    main {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 20px 24px 48px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+    }
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .grid-5 {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @media (max-width: 1080px) {
+      .grid-2 { grid-template-columns: 1fr; }
+      .grid-4, .grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 600px) {
+      .grid-4, .grid-5 { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+    .card-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .card-title {
+      margin: 0;
+      font-size: 0.96rem;
+      font-weight: 700;
+    }
+    .card-sub {
+      color: var(--muted);
+      font-size: 0.8rem;
+    }
+
+    .kpi {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .kpi-label {
+      font-size: 0.75rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    .kpi-val {
+      font-size: 1.45rem;
+      font-weight: 700;
+      margin-top: 4px;
+    }
+    .kpi-sub {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .chart-box {
+      position: relative;
+      height: 290px;
+      width: 100%;
+    }
+    .chart-box.tall { height: 320px; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.84rem;
+    }
+    th, td {
+      padding: 9px 10px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    th {
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 0.76rem;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+    .table-wrap { overflow-x: auto; }
+    tr.clickable { cursor: pointer; transition: background 0.12s; }
+    tr.clickable:hover { background: rgba(56, 189, 248, 0.08); }
+    tr.selected { background: rgba(56, 189, 248, 0.16); }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .badge.completed { background: rgba(34,197,94,0.16); color: #86efac; }
+    .badge.running, .badge.pending { background: rgba(56,189,248,0.18); color: #7dd3fc; }
+    .badge.failed { background: rgba(239,68,68,0.18); color: #fca5a5; }
+    .badge.cancelled { background: rgba(245,158,11,0.18); color: #fcd34d; }
+    .badge.op { background: rgba(167,139,250,0.16); color: #c4b5fd; }
+    .badge.tier { background: rgba(244,114,182,0.14); color: #f9a8d4; }
+
+    pre {
+      background: #080c17;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      overflow-x: auto;
+      max-height: 300px;
+      font-size: 0.78rem;
+      color: #cbd5e1;
+      margin: 8px 0 0;
+    }
+    details summary {
+      cursor: pointer;
+      color: var(--accent);
+      font-size: 0.85rem;
+      font-weight: 600;
+      user-select: none;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+    }
+    @media (max-width: 900px) {
+      .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label { font-size: 0.75rem; color: var(--muted); font-weight: 600; }
+    .field input, .field select {
+      background: #0c1224;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 7px 10px;
+      font-size: 0.85rem;
+    }
+    .field input:focus, .field select:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    .banner {
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 0.84rem;
+      display: none;
+    }
+    .banner.show { display: block; }
+    .banner.err { background: rgba(239,68,68,0.15); border: 1px solid rgba(239,68,68,0.4); color: #fecaca; }
+    .banner.ok { background: rgba(34,197,94,0.15); border: 1px solid rgba(34,197,94,0.4); color: #bbf7d0; }
+
+    .hidden { display: none !important; }
+    .muted { color: var(--muted); }
+    .num { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>CassandraDB Benchmark Dashboard</h1>
+      <div class="pills">
+        <span class="pill"><span id="dot-pg" class="dot"></span>Postgres</span>
+        <span class="pill"><span id="dot-stress" class="dot"></span>cassandra-stress</span>
+        <span class="pill"><span id="dot-active" class="dot"></span><span id="txt-active">Active: 0</span></span>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="btn" id="btn-live">Live Node Metrics</button>
+      <button class="btn primary" id="btn-toggle-new">+ New Benchmark</button>
+      <button class="btn" id="btn-refresh">Refresh</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="banner" class="banner"></div>
+
+    <!-- Live Node Metrics Panel -->
+    <section id="live-panel" class="card hidden">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Live Cassandra Ring CPU &amp; RAM (node_exporter :9100)</h2>
+          <div id="live-ts" class="card-sub">Click Refresh to sample</div>
+        </div>
+        <div class="actions">
+          <button class="btn sm" id="btn-live-refresh">Sample Now</button>
+          <button class="btn sm" id="btn-live-close">Close</button>
+        </div>
+      </div>
+      <div id="live-grid" class="grid-4"></div>
+    </section>
+
+    <!-- New Benchmark Form -->
+    <section id="new-panel" class="card hidden">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Trigger New Cassandra Benchmark</h2>
+          <div class="card-sub">Runs asynchronously on cassandra_stress EC2 while scraping all Cassandra nodes every 1s</div>
+        </div>
+        <button class="btn sm" id="btn-new-close">Close</button>
+      </div>
+      <form id="new-form">
+        <div class="form-grid">
+          <div class="field">
+            <label>Run Name</label>
+            <input name="name" value="write-200k-quorum-4gb" required />
+          </div>
+          <div class="field">
+            <label>Operation</label>
+            <select name="operation" id="f-op">
+              <option value="write">write</option>
+              <option value="read">read</option>
+              <option value="mixed">mixed</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Write Ops / Key Population (1..N)</label>
+            <input name="operations" type="number" value="200000" min="100" />
+          </div>
+          <div class="field">
+            <label>Duration (for read/mixed)</label>
+            <input name="duration" value="60s" />
+          </div>
+          <div class="field">
+            <label>Threads</label>
+            <input name="threads" type="number" value="64" min="1" />
+          </div>
+          <div class="field">
+            <label>Consistency Level</label>
+            <select name="consistency_level">
+              <option value="QUORUM" selected>QUORUM</option>
+              <option value="LOCAL_QUORUM">LOCAL_QUORUM</option>
+              <option value="ONE">ONE</option>
+              <option value="LOCAL_ONE">LOCAL_ONE</option>
+              <option value="ALL">ALL</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Replication Factor</label>
+            <input name="replication_factor" type="number" value="3" min="1" />
+          </div>
+          <div class="field">
+            <label>Keyspace</label>
+            <input name="keyspace" value="bench_ks" />
+          </div>
+          <div class="field">
+            <label>Mixed Ratio (if mixed)</label>
+            <input name="mixed_ratio" value="ratio(write=1,read=3)" />
+          </div>
+          <div class="field">
+            <label>Poll Interval (ms)</label>
+            <input name="metrics_poll_interval_ms" type="number" value="1000" min="250" />
+          </div>
+          <div class="field" style="grid-column: span 2;">
+            <label>Description</label>
+            <input name="description" value="2 vCPU / 4 GB Cassandra ring benchmark" />
+          </div>
+        </div>
+        <div style="margin-top: 12px; display: flex; justify-content: flex-end; gap: 8px;">
+          <button type="submit" class="btn primary">Start Benchmark</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Cross-Run Comparison Charts -->
+    <section class="grid-2">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Throughput Comparison (Completed Runs)</h2>
+            <div class="card-sub">Operations/sec across recent runs (labeled with detected node RAM tier)</div>
+          </div>
+          <select id="filter-op" class="btn sm">
+            <option value="all">All Ops</option>
+            <option value="write">Write</option>
+            <option value="read">Read</option>
+            <option value="mixed">Mixed</option>
+          </select>
+        </div>
+        <div class="chart-box"><canvas id="chart-throughput"></canvas></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Latency Percentiles Comparison (ms)</h2>
+            <div class="card-sub">Mean, p95, p99, and p99.9 latency per completed run (lower is better)</div>
+          </div>
+        </div>
+        <div class="chart-box"><canvas id="chart-latency"></canvas></div>
+      </div>
+    </section>
+
+    <!-- All Runs Table -->
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Benchmark Runs History (PostgreSQL)</h2>
+          <div class="card-sub">Click any row to inspect 1-second per-node CPU &amp; RAM charts below</div>
+        </div>
+        <div class="actions">
+          <label class="card-sub" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="chk-completed-only" /> Completed only
+          </label>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Name</th>
+              <th>Op</th>
+              <th>Status</th>
+              <th>Node RAM Tier</th>
+              <th>Op Rate</th>
+              <th>Mean / p95 / p99 (ms)</th>
+              <th>Errors</th>
+              <th>Cluster Avg CPU</th>
+              <th>Cluster Peak RAM</th>
+              <th>Duration</th>
+            </tr>
+          </thead>
+          <tbody id="runs-tbody">
+            <tr><td colspan="11" class="muted">Loading benchmark runs...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Selected Run Deep Dive -->
+    <section id="detail-section" class="card hidden">
+      <div class="card-header">
+        <div>
+          <h2 id="detail-title" class="card-title">Run Details</h2>
+          <div id="detail-sub" class="card-sub"></div>
+        </div>
+        <div class="actions">
+          <button id="btn-cancel-run" class="btn danger sm hidden">Cancel Run</button>
+        </div>
+      </div>
+
+      <div class="grid-5" id="detail-kpis" style="margin-bottom: 18px;"></div>
+
+      <div class="grid-2" style="margin-bottom: 18px;">
+        <div class="card" style="background: var(--panel-2);">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Cassandra Nodes — CPU Usage (%)</h3>
+              <div class="card-sub">1-second resolution from node_exporter during benchmark</div>
+            </div>
+          </div>
+          <div class="chart-box tall"><canvas id="chart-cpu"></canvas></div>
+        </div>
+
+        <div class="card" style="background: var(--panel-2);">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Cassandra Nodes — RAM Consumption</h3>
+              <div class="card-sub">1-second resolution across all 3 ring nodes</div>
+            </div>
+            <div class="actions">
+              <button class="btn sm active" id="btn-ram-gb">GB</button>
+              <button class="btn sm" id="btn-ram-pct">%</button>
+            </div>
+          </div>
+          <div class="chart-box tall"><canvas id="chart-ram"></canvas></div>
+        </div>
+      </div>
+
+      <div class="card" style="background: var(--panel-2); margin-bottom: 18px;">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Cassandra Nodes — 1-Minute Load Average</h3>
+            <div class="card-sub">System load trend per Cassandra node</div>
+          </div>
+        </div>
+        <div class="chart-box" style="height: 220px;"><canvas id="chart-load"></canvas></div>
+      </div>
+
+      <div class="table-wrap" style="margin-bottom: 14px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Cassandra Node</th>
+              <th>Samples</th>
+              <th>Avg CPU %</th>
+              <th>Max CPU %</th>
+              <th>Avg RAM %</th>
+              <th>Max RAM %</th>
+              <th>Avg RAM (GB)</th>
+              <th>Peak RAM (GB)</th>
+              <th>Total RAM (GB)</th>
+              <th>Avg Load (1m)</th>
+            </tr>
+          </thead>
+          <tbody id="nodes-tbody"></tbody>
+        </table>
+      </div>
+
+      <details>
+        <summary>Show executed cassandra-stress command &amp; raw output</summary>
+        <pre id="detail-cmd"></pre>
+        <pre id="detail-raw"></pre>
+      </details>
+    </section>
+  </main>
+
+  <script>
+    const NODE_COLORS = ['#38bdf8', '#22c55e', '#f59e0b', '#a78bfa', '#f472b6', '#fb7185'];
+    const state = {
+      runs: [],
+      detailsById: {},
+      selectedId: null,
+      selectedMetrics: [],
+      ramUnit: 'gb',
+      charts: {},
+      pollTimer: null
+    };
+
+    const fmtNum = (v, d = 1) => (v == null || Number.isNaN(Number(v))) ? '—' : Number(v).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });
+    const fmtInt = (v) => (v == null || Number.isNaN(Number(v))) ? '—' : Math.round(Number(v)).toLocaleString();
+    const bytesToGB = (b) => (b == null ? null : Number(b) / 1073741824);
+    const fmtTime = (iso) => {
+      if (!iso) return '—';
+      const d = new Date(iso);
+      return d.toLocaleString(undefined, { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    };
+
+    function showBanner(msg, type = 'err') {
+      const el = document.getElementById('banner');
+      if (!msg) { el.className = 'banner'; el.textContent = ''; return; }
+      el.textContent = msg;
+      el.className = `banner show ${type}`;
+    }
+
+    function detectRamTier(detail) {
+      const summaries = detail?.node_summaries || [];
+      const totals = summaries.map(n => bytesToGB(n.ram_total_bytes)).filter(v => v && v > 0);
+      if (!totals.length) return '—';
+      const avg = totals.reduce((a, b) => a + b, 0) / totals.length;
+      if (avg < 2.5) return '~2 GB';
+      if (avg < 5.0) return '~4 GB';
+      if (avg < 10.0) return '~8 GB';
+      return `~${Math.round(avg)} GB`;
+    }
+
+    async function apiJSON(url, opts) {
+      const res = await fetch(url, opts);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function refreshHealth() {
+      try {
+        const res = await fetch('/api/v1/health');
+        const h = await res.json();
+        document.getElementById('dot-pg').className = 'dot ' + (h.postgres === 'ok' ? 'ok' : 'err');
+        document.getElementById('dot-stress').className = 'dot ' + (h.cassandra_stress_runner === 'ok' ? 'ok' : 'err');
+        const active = h.active_benchmarks || 0;
+        document.getElementById('dot-active').className = 'dot ' + (active > 0 ? 'warn' : 'ok');
+        document.getElementById('txt-active').textContent = `Active: ${active}`;
+        if (active > 0 && !state.pollTimer) {
+          state.pollTimer = setInterval(() => loadAll(true), 5000);
+        } else if (active === 0 && state.pollTimer) {
+          clearInterval(state.pollTimer);
+          state.pollTimer = null;
+        }
+      } catch (e) {
+        document.getElementById('dot-pg').className = 'dot err';
+        document.getElementById('dot-stress').className = 'dot err';
+      }
+    }
+
+    async function loadAll(silent = false) {
+      if (!silent) showBanner('');
+      await refreshHealth();
+      try {
+        const list = await apiJSON('/api/v1/benchmarks?limit=50');
+        state.runs = list.runs || [];
+
+        // Fetch details for up to 20 most recent runs in parallel so comparison charts & table have full stats
+        const toFetch = state.runs.slice(0, 20);
+        await Promise.all(toFetch.map(async (r) => {
+          try {
+            state.detailsById[r.id] = await apiJSON(`/api/v1/benchmarks/${r.id}`);
+          } catch (_) {}
+        }));
+
+        renderComparisonCharts();
+        renderRunsTable();
+
+        // Auto-select latest completed run (or latest run) on first load
+        if (!state.selectedId && state.runs.length > 0) {
+          const firstCompleted = state.runs.find(r => r.status === 'completed');
+          await selectRun((firstCompleted || state.runs[0]).id);
+        } else if (state.selectedId) {
+          await selectRun(state.selectedId);
+        }
+      } catch (err) {
+        showBanner(`Failed to load benchmarks: ${err.message}`, 'err');
+      }
+    }
+
+    function destroyChart(key) {
+      if (state.charts[key]) {
+        state.charts[key].destroy();
+        delete state.charts[key];
+      }
+    }
+
+    function renderComparisonCharts() {
+      if (typeof Chart === 'undefined') return;
+      const opFilter = document.getElementById('filter-op').value;
+      const completed = state.runs
+        .filter(r => r.status === 'completed')
+        .filter(r => opFilter === 'all' || r.operation === opFilter)
+        .map(r => state.detailsById[r.id])
+        .filter(d => d && d.stress_result && d.stress_result.op_rate > 0)
+        .slice(0, 12)
+        .reverse();
+
+      const labels = completed.map(d => {
+        const tier = detectRamTier(d);
+        const dt = new Date(d.run.created_at);
+        const shortTime = dt.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+        return `${d.run.name} (${tier}, ${shortTime})`;
+      });
+
+      const opColor = (op) => {
+        if (op === 'write') return '#38bdf8';
+        if (op === 'read') return '#22c55e';
+        if (op === 'mixed') return '#a78bfa';
+        return '#f59e0b';
+      };
+
+      destroyChart('throughput');
+      state.charts.throughput = new Chart(document.getElementById('chart-throughput'), {
+        type: 'bar',
+        data: {
+          labels,
+          datasets: [{
+            label: 'Op Rate (ops/sec)',
+            data: completed.map(d => d.stress_result.op_rate),
+            backgroundColor: completed.map(d => opColor(d.run.operation)),
+            borderRadius: 6
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          onClick: (_, els) => {
+            if (els.length) selectRun(completed[els[0].index].run.id);
+          },
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { ticks: { color: '#93a4c4', maxRotation: 28, minRotation: 10, font: { size: 11 } }, grid: { color: 'rgba(38,50,82,0.4)' } },
+            y: { beginAtZero: true, ticks: { color: '#93a4c4' }, grid: { color: 'rgba(38,50,82,0.4)' } }
+          }
+        }
+      });
+
+      destroyChart('latency');
+      state.charts.latency = new Chart(document.getElementById('chart-latency'), {
+        type: 'bar',
+        data: {
+          labels,
+          datasets: [
+            { label: 'Mean (ms)', data: completed.map(d => d.stress_result.latency_mean_ms), backgroundColor: '#38bdf8', borderRadius: 4 },
+            { label: 'p95 (ms)', data: completed.map(d => d.stress_result.latency_p95_ms), backgroundColor: '#22c55e', borderRadius: 4 },
+            { label: 'p99 (ms)', data: completed.map(d => d.stress_result.latency_p99_ms), backgroundColor: '#f59e0b', borderRadius: 4 },
+            { label: 'p99.9 (ms)', data: completed.map(d => d.stress_result.latency_p999_ms), backgroundColor: '#ef4444', borderRadius: 4 }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          onClick: (_, els) => {
+            if (els.length) selectRun(completed[els[0].index].run.id);
+          },
+          plugins: { legend: { labels: { color: '#cbd5e1', boxWidth: 12 } } },
+          scales: {
+            x: { ticks: { color: '#93a4c4', maxRotation: 28, minRotation: 10, font: { size: 11 } }, grid: { color: 'rgba(38,50,82,0.4)' } },
+            y: { beginAtZero: true, ticks: { color: '#93a4c4' }, grid: { color: 'rgba(38,50,82,0.4)' } }
+          }
+        }
+      });
+    }
+
+    function renderRunsTable() {
+      const tbody = document.getElementById('runs-tbody');
+      const onlyDone = document.getElementById('chk-completed-only').checked;
+      const rows = state.runs.filter(r => !onlyDone || r.status === 'completed');
+
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="11" class="muted">No benchmark runs found.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = rows.map(r => {
+        const d = state.detailsById[r.id];
+        const sr = d?.stress_result;
+        const nodes = d?.node_summaries || [];
+        const tier = detectRamTier(d);
+        const avgCpuVals = nodes.map(n => n.avg_cpu_percent).filter(v => v != null);
+        const clusterAvgCpu = avgCpuVals.length ? (avgCpuVals.reduce((a, b) => a + b, 0) / avgCpuVals.length) : null;
+        const peakRamBytes = nodes.map(n => n.max_ram_used_bytes).filter(v => v != null);
+        const maxRamGB = peakRamBytes.length ? bytesToGB(Math.max(...peakRamBytes)) : null;
+        const maxRamPct = nodes.map(n => n.max_ram_percent).filter(v => v != null);
+        const peakRamPct = maxRamPct.length ? Math.max(...maxRamPct) : null;
+
+        return `
+          <tr class="clickable ${state.selectedId === r.id ? 'selected' : ''}" data-id="${r.id}">
+            <td class="num">${fmtTime(r.created_at)}</td>
+            <td><strong>${escapeHTML(r.name)}</strong></td>
+            <td><span class="badge op">${escapeHTML(r.operation)}</span></td>
+            <td><span class="badge ${escapeHTML(r.status)}">${escapeHTML(r.status)}</span></td>
+            <td><span class="badge tier">${tier}</span></td>
+            <td class="num">${sr ? fmtInt(sr.op_rate) + ' op/s' : '—'}</td>
+            <td class="num">${sr ? `${fmtNum(sr.latency_mean_ms)} / ${fmtNum(sr.latency_p95_ms)} / ${fmtNum(sr.latency_p99_ms)}` : '—'}</td>
+            <td class="num">${sr ? fmtInt(sr.total_errors) : '—'}</td>
+            <td class="num">${clusterAvgCpu != null ? fmtNum(clusterAvgCpu) + '%' : '—'}</td>
+            <td class="num">${maxRamGB != null ? `${fmtNum(maxRamGB, 2)} GB (${fmtNum(peakRamPct, 1)}%)` : '—'}</td>
+            <td class="num">${r.duration_seconds != null ? fmtNum(r.duration_seconds, 1) + 's' : '—'}</td>
+          </tr>
+        `;
+      }).join('');
+
+      tbody.querySelectorAll('tr.clickable').forEach(tr => {
+        tr.addEventListener('click', () => selectRun(tr.dataset.id));
+      });
+    }
+
+    async function selectRun(id) {
+      state.selectedId = id;
+      renderRunsTable();
+      try {
+        const [detail, metricsResp] = await Promise.all([
+          apiJSON(`/api/v1/benchmarks/${id}`),
+          apiJSON(`/api/v1/benchmarks/${id}/metrics`)
+        ]);
+        state.detailsById[id] = detail;
+        state.selectedMetrics = metricsResp.metrics || [];
+        renderDetail(detail, state.selectedMetrics);
+      } catch (err) {
+        showBanner(`Failed to load run details: ${err.message}`, 'err');
+      }
+    }
+
+    function renderDetail(detail, samples) {
+      const sec = document.getElementById('detail-section');
+      sec.classList.remove('hidden');
+
+      const r = detail.run;
+      const sr = detail.stress_result || {};
+      const nodes = detail.node_summaries || [];
+      const tier = detectRamTier(detail);
+
+      document.getElementById('detail-title').textContent = `${r.name} — ${r.operation.toUpperCase()} (${r.status})`;
+      document.getElementById('detail-sub').textContent =
+        `Run ID: ${r.id} • Created: ${fmtTime(r.created_at)} • Duration: ${r.duration_seconds != null ? fmtNum(r.duration_seconds, 1) + 's' : 'running'} • Node RAM Tier: ${tier}` +
+        (r.error_message ? ` • Error: ${r.error_message}` : '');
+
+      const cancelBtn = document.getElementById('btn-cancel-run');
+      if (r.status === 'running' || r.status === 'pending') {
+        cancelBtn.classList.remove('hidden');
+        cancelBtn.onclick = async () => {
+          try {
+            await apiJSON(`/api/v1/benchmarks/${r.id}/cancel`, { method: 'POST' });
+            showBanner('Cancellation requested.', 'ok');
+            loadAll(true);
+          } catch (e) {
+            showBanner(`Cancel failed: ${e.message}`, 'err');
+          }
+        };
+      } else {
+        cancelBtn.classList.add('hidden');
+      }
+
+      const avgCpuVals = nodes.map(n => n.avg_cpu_percent).filter(v => v != null);
+      const maxCpuVals = nodes.map(n => n.max_cpu_percent).filter(v => v != null);
+      const maxRamVals = nodes.map(n => bytesToGB(n.max_ram_used_bytes)).filter(v => v != null);
+      const totRamVals = nodes.map(n => bytesToGB(n.ram_total_bytes)).filter(v => v != null);
+
+      document.getElementById('detail-kpis').innerHTML = `
+        <div class="kpi">
+          <div class="kpi-label">Throughput</div>
+          <div class="kpi-val num">${sr.op_rate ? fmtInt(sr.op_rate) + ' op/s' : '—'}</div>
+          <div class="kpi-sub">Total ops: ${sr.total_operations ? fmtInt(sr.total_operations) : '—'} • Errors: ${sr.total_errors != null ? fmtInt(sr.total_errors) : '—'}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Mean / Median Latency</div>
+          <div class="kpi-val num">${sr.latency_mean_ms ? fmtNum(sr.latency_mean_ms) + ' ms' : '—'}</div>
+          <div class="kpi-sub">Median: ${sr.latency_median_ms ? fmtNum(sr.latency_median_ms) + ' ms' : '—'} • Max: ${sr.latency_max_ms ? fmtNum(sr.latency_max_ms) + ' ms' : '—'}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Tail Latency (p95 / p99)</div>
+          <div class="kpi-val num">${sr.latency_p99_ms ? fmtNum(sr.latency_p99_ms) + ' ms' : '—'}</div>
+          <div class="kpi-sub">p95: ${sr.latency_p95_ms ? fmtNum(sr.latency_p95_ms) + ' ms' : '—'} • p99.9: ${sr.latency_p999_ms ? fmtNum(sr.latency_p999_ms) + ' ms' : '—'}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Cluster CPU (Avg / Peak)</div>
+          <div class="kpi-val num">${avgCpuVals.length ? fmtNum(avgCpuVals.reduce((a,b)=>a+b,0)/avgCpuVals.length) + '%' : '—'}</div>
+          <div class="kpi-sub">Peak node CPU: ${maxCpuVals.length ? fmtNum(Math.max(...maxCpuVals)) + '%' : '—'}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Peak Node RAM</div>
+          <div class="kpi-val num">${maxRamVals.length ? fmtNum(Math.max(...maxRamVals), 2) + ' GB' : '—'}</div>
+          <div class="kpi-sub">Of ${totRamVals.length ? fmtNum(Math.max(...totRamVals), 2) + ' GB' : '—'} total per node</div>
+        </div>
+      `;
+
+      document.getElementById('nodes-tbody').innerHTML = nodes.length ? nodes.map(n => `
+        <tr>
+          <td><strong>${escapeHTML(n.node_host)}</strong></td>
+          <td class="num">${fmtInt(n.sample_count)}${n.error_count ? ` (${n.error_count} err)` : ''}</td>
+          <td class="num">${fmtNum(n.avg_cpu_percent)}%</td>
+          <td class="num">${fmtNum(n.max_cpu_percent)}%</td>
+          <td class="num">${fmtNum(n.avg_ram_percent)}%</td>
+          <td class="num">${fmtNum(n.max_ram_percent)}%</td>
+          <td class="num">${fmtNum(bytesToGB(n.avg_ram_used_bytes), 2)} GB</td>
+          <td class="num">${fmtNum(bytesToGB(n.max_ram_used_bytes), 2)} GB</td>
+          <td class="num">${fmtNum(bytesToGB(n.ram_total_bytes), 2)} GB</td>
+          <td class="num">${fmtNum(n.avg_load_1m, 2)}</td>
+        </tr>
+      `).join('') : '<tr><td colspan="10" class="muted">No node resource metrics recorded for this run.</td></tr>';
+
+      document.getElementById('detail-cmd').textContent = r.stress_command || '(command not recorded)';
+      document.getElementById('detail-raw').textContent = sr.raw_output || '(no cassandra-stress output recorded)';
+
+      renderTimeSeriesCharts(samples);
+    }
+
+    function renderTimeSeriesCharts(samples) {
+      if (typeof Chart === 'undefined') return;
+      const valid = samples.filter(s => !s.scrape_error);
+      const byNode = {};
+      valid.forEach(s => {
+        if (!byNode[s.node_host]) byNode[s.node_host] = [];
+        byNode[s.node_host].push(s);
+      });
+      const nodeNames = Object.keys(byNode).sort();
+
+      // Use elapsed seconds from earliest sample
+      const minTs = valid.length ? Math.min(...valid.map(s => new Date(s.recorded_at).getTime())) : 0;
+      const maxLen = Math.max(0, ...nodeNames.map(n => byNode[n].length));
+      const refNode = nodeNames.find(n => byNode[n].length === maxLen);
+      const labels = refNode
+        ? byNode[refNode].map(s => `${Math.round((new Date(s.recorded_at).getTime() - minTs) / 1000)}s`)
+        : [];
+
+      const lineOpts = (yTitle, maxY) => ({
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: { legend: { labels: { color: '#cbd5e1', boxWidth: 12 } } },
+        elements: { point: { radius: 0, hoverRadius: 4 }, line: { tension: 0.2, borderWidth: 2 } },
+        scales: {
+          x: { ticks: { color: '#93a4c4', maxTicksLimit: 12 }, grid: { color: 'rgba(38,50,82,0.35)' } },
+          y: {
+            beginAtZero: true,
+            max: maxY,
+            title: { display: true, text: yTitle, color: '#93a4c4' },
+            ticks: { color: '#93a4c4' },
+            grid: { color: 'rgba(38,50,82,0.35)' }
+          }
+        }
+      });
+
+      destroyChart('cpu');
+      state.charts.cpu = new Chart(document.getElementById('chart-cpu'), {
+        type: 'line',
+        data: {
+          labels,
+          datasets: nodeNames.map((host, i) => ({
+            label: host,
+            data: byNode[host].map(s => Number(s.cpu_usage_percent.toFixed(2))),
+            borderColor: NODE_COLORS[i % NODE_COLORS.length],
+            backgroundColor: NODE_COLORS[i % NODE_COLORS.length] + '22'
+          }))
+        },
+        options: lineOpts('CPU %', 100)
+      });
+
+      renderRamChart(nodeNames, byNode, labels, lineOpts);
+
+      destroyChart('load');
+      state.charts.load = new Chart(document.getElementById('chart-load'), {
+        type: 'line',
+        data: {
+          labels,
+          datasets: nodeNames.map((host, i) => ({
+            label: host,
+            data: byNode[host].map(s => s.load_1m != null ? Number(s.load_1m.toFixed(2)) : null),
+            borderColor: NODE_COLORS[i % NODE_COLORS.length]
+          }))
+        },
+        options: lineOpts('Load (1m)', undefined)
+      });
+    }
+
+    function renderRamChart(nodeNames, byNode, labels, lineOpts) {
+      destroyChart('ram');
+      const isGB = state.ramUnit === 'gb';
+      state.charts.ram = new Chart(document.getElementById('chart-ram'), {
+        type: 'line',
+        data: {
+          labels,
+          datasets: nodeNames.map((host, i) => ({
+            label: host,
+            data: byNode[host].map(s => isGB
+              ? Number((s.ram_used_bytes / 1073741824).toFixed(3))
+              : Number(s.ram_usage_percent.toFixed(2))),
+            borderColor: NODE_COLORS[i % NODE_COLORS.length],
+            backgroundColor: NODE_COLORS[i % NODE_COLORS.length] + '22'
+          }))
+        },
+        options: lineOpts(isGB ? 'RAM Used (GB)' : 'RAM Used (%)', isGB ? undefined : 100)
+      });
+    }
+
+    async function loadLiveMetrics() {
+      const grid = document.getElementById('live-grid');
+      grid.innerHTML = '<div class="muted">Sampling all Cassandra nodes...</div>';
+      try {
+        const data = await apiJSON('/api/v1/nodes/metrics');
+        document.getElementById('live-ts').textContent = `Sampled at ${fmtTime(data.sampled_at)}`;
+        grid.innerHTML = (data.nodes || []).map(n => n.scrape_error ? `
+          <div class="kpi">
+            <div class="kpi-label">${escapeHTML(n.node_host)}</div>
+            <div class="kpi-val" style="color:var(--red);font-size:1rem;">Scrape Error</div>
+            <div class="kpi-sub">${escapeHTML(n.scrape_error)}</div>
+          </div>
+        ` : `
+          <div class="kpi">
+            <div class="kpi-label">${escapeHTML(n.node_host)}</div>
+            <div class="kpi-val num">${fmtNum(n.cpu_usage_percent)}% CPU</div>
+            <div class="kpi-sub">RAM: ${fmtNum(bytesToGB(n.ram_used_bytes), 2)} / ${fmtNum(bytesToGB(n.ram_total_bytes), 2)} GB (${fmtNum(n.ram_usage_percent)}%) • Load: ${fmtNum(n.load_1m, 2)}</div>
+          </div>
+        `).join('');
+      } catch (e) {
+        grid.innerHTML = `<div style="color:var(--red)">Error: ${escapeHTML(e.message)}</div>`;
+      }
+    }
+
+    function escapeHTML(str) {
+      return String(str ?? '').replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+    }
+
+    // Event bindings
+    document.getElementById('btn-refresh').onclick = () => loadAll();
+    document.getElementById('filter-op').onchange = () => renderComparisonCharts();
+    document.getElementById('chk-completed-only').onchange = () => renderRunsTable();
+
+    document.getElementById('btn-ram-gb').onclick = () => {
+      state.ramUnit = 'gb';
+      document.getElementById('btn-ram-gb').classList.add('active');
+      document.getElementById('btn-ram-pct').classList.remove('active');
+      renderTimeSeriesCharts(state.selectedMetrics);
+    };
+    document.getElementById('btn-ram-pct').onclick = () => {
+      state.ramUnit = 'pct';
+      document.getElementById('btn-ram-pct').classList.add('active');
+      document.getElementById('btn-ram-gb').classList.remove('active');
+      renderTimeSeriesCharts(state.selectedMetrics);
+    };
+
+    document.getElementById('btn-live').onclick = () => {
+      const p = document.getElementById('live-panel');
+      p.classList.toggle('hidden');
+      if (!p.classList.contains('hidden')) loadLiveMetrics();
+    };
+    document.getElementById('btn-live-refresh').onclick = loadLiveMetrics;
+    document.getElementById('btn-live-close').onclick = () => document.getElementById('live-panel').classList.add('hidden');
+
+    document.getElementById('btn-toggle-new').onclick = () => document.getElementById('new-panel').classList.toggle('hidden');
+    document.getElementById('btn-new-close').onclick = () => document.getElementById('new-panel').classList.add('hidden');
+
+    document.getElementById('new-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const op = fd.get('operation');
+      const ops = Number(fd.get('operations')) || 200000;
+      const payload = {
+        name: fd.get('name').trim(),
+        description: fd.get('description').trim(),
+        operation: op,
+        threads: Number(fd.get('threads')) || 64,
+        consistency_level: fd.get('consistency_level'),
+        replication_factor: Number(fd.get('replication_factor')) || 3,
+        keyspace: fd.get('keyspace').trim() || 'bench_ks',
+        metrics_poll_interval_ms: Number(fd.get('metrics_poll_interval_ms')) || 1000
+      };
+      if (op === 'write') {
+        payload.operations = ops;
+        payload.extra_args = ['-pop', `seq=1..${ops}`];
+      } else {
+        payload.duration = fd.get('duration').trim() || '60s';
+        payload.extra_args = ['-pop', `dist=uniform(1..${ops})`];
+        if (op === 'mixed') payload.mixed_ratio = fd.get('mixed_ratio').trim() || 'ratio(write=1,read=3)';
+      }
+      try {
+        const created = await apiJSON('/api/v1/benchmarks', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        document.getElementById('new-panel').classList.add('hidden');
+        showBanner(`Started benchmark "${created.name}" (${created.id}). Auto-refreshing every 5s...`, 'ok');
+        state.selectedId = created.id;
+        await loadAll(true);
+      } catch (err) {
+        showBanner(`Failed to start benchmark: ${err.message}`, 'err');
+      }
+    };
+
+    loadAll();
+  </script>
+</body>
+</html>

@@ -1,6 +1,7 @@
 package api
 
 import (
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"log"
@@ -14,6 +15,9 @@ import (
 	"github.com/cassandra-benchmark/orchestrator/internal/storage"
 )
 
+//go:embed dashboard.html
+var dashboardHTML []byte
+
 // Handler exposes the Go orchestration REST API.
 type Handler struct {
 	svc *orchestrator.Service
@@ -24,6 +28,7 @@ func NewHandler(svc *orchestrator.Service) http.Handler {
 	h := &Handler{svc: svc}
 	mux := http.NewServeMux()
 
+	mux.HandleFunc("GET /{$}", h.handleDashboard)
 	mux.HandleFunc("GET /api/v1/health", h.handleHealth)
 	mux.HandleFunc("GET /api/v1/nodes/metrics", h.handleLiveNodeMetrics)
 	mux.HandleFunc("GET /api/v1/prometheus/targets", h.handlePrometheusTargets)
@@ -34,6 +39,13 @@ func NewHandler(svc *orchestrator.Service) http.Handler {
 	mux.HandleFunc("POST /api/v1/benchmarks/{id}/cancel", h.handleCancelBenchmark)
 
 	return loggingMiddleware(mux)
+}
+
+func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(dashboardHTML)
 }
 
 func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {
