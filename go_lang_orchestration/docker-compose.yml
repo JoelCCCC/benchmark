@@ -1,4 +1,30 @@
 services:
+  # Optional companion CouchDB k6 stress runner on EC2 #1 so `git pull` + `.env` update works out-of-the-box.
+  # To run couchdb_stress on a separate EC2 (e.g. EC2 #3), set COUCHDB_STRESS_RUNNER_URL=http://<EC2_3_IP>:8082 in .env
+  # and run `docker compose up -d --build go-orchestrator`.
+  couchdb-stress-runner:
+    build:
+      context: ../couchdb_stress
+      dockerfile: Dockerfile
+    container_name: couchdb-stress-runner
+    restart: unless-stopped
+    environment:
+      PORT: "8082"
+      API_KEY: ${COUCHDB_STRESS_RUNNER_API_KEY:-${STRESS_RUNNER_API_KEY:-}}
+      MAX_CONCURRENT_JOBS: ${COUCHDB_MAX_CONCURRENT_JOBS:-1}
+      K6_BIN: /usr/local/bin/k6
+      SCRIPTS_DIR: /scripts
+    ports:
+      - "${COUCHDB_STRESS_PORT:-8082}:8082"
+    volumes:
+      - ../couchdb_stress/scripts:/scripts:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8082/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
   go-orchestrator:
     build:
       context: .
@@ -8,9 +34,15 @@ services:
     environment:
       PORT: "8080"
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
-      STRESS_RUNNER_URL: ${STRESS_RUNNER_URL:?STRESS_RUNNER_URL is required}
+      STRESS_RUNNER_URL: ${STRESS_RUNNER_URL:-}
       STRESS_RUNNER_API_KEY: ${STRESS_RUNNER_API_KEY:-}
-      DEFAULT_CASSANDRA_NODES: ${DEFAULT_CASSANDRA_NODES:?DEFAULT_CASSANDRA_NODES is required}
+      DEFAULT_CASSANDRA_NODES: ${DEFAULT_CASSANDRA_NODES:-}
+      COUCHDB_STRESS_RUNNER_URL: ${COUCHDB_STRESS_RUNNER_URL:-http://couchdb-stress-runner:8082}
+      COUCHDB_STRESS_RUNNER_API_KEY: ${COUCHDB_STRESS_RUNNER_API_KEY:-${STRESS_RUNNER_API_KEY:-}}
+      DEFAULT_COUCHDB_NODES: ${DEFAULT_COUCHDB_NODES:-}
+      COUCHDB_PORT: ${COUCHDB_PORT:-5984}
+      COUCHDB_USERNAME: ${COUCHDB_USERNAME:-}
+      COUCHDB_PASSWORD: ${COUCHDB_PASSWORD:-}
       NODE_EXPORTER_PORT: ${NODE_EXPORTER_PORT:-9100}
       DEFAULT_METRICS_POLL_INTERVAL_MS: ${DEFAULT_METRICS_POLL_INTERVAL_MS:-1000}
       STRESS_POLL_INTERVAL_MS: ${STRESS_POLL_INTERVAL_MS:-2000}

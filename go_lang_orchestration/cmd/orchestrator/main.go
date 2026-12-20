@@ -26,24 +26,44 @@ func main() {
 
 	initCtx, initCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	repo, err := storage.NewPostgresRepo(initCtx, cfg.DatabaseURL)
+	if err == nil {
+		err = repo.EnsureSchema(initCtx)
+	}
 	initCancel()
 	if err != nil {
-		log.Fatalf("postgres connection error: %v", err)
+		log.Fatalf("postgres initialization error: %v", err)
 	}
 	defer repo.Close()
 
-	stress := stressclient.New(cfg.StressRunnerURL, cfg.StressRunnerAPIKey, cfg.HTTPClientTimeout)
+	var cassandraStress orchestrator.StressClient
+	if cfg.StressRunnerURL != "" {
+		cassandraStress = stressclient.New(cfg.StressRunnerURL, cfg.StressRunnerAPIKey, cfg.HTTPClientTimeout)
+	}
 	collector := metrics.NewCollector(cfg.NodeExporterPort, 5*time.Second)
 
 	svc := orchestrator.New(
 		repo,
-		stress,
+		cassandraStress,
 		collector,
 		cfg.DefaultCassandraNodes,
 		cfg.NodeExporterPort,
 		cfg.DefaultMetricsPollIntervalMS,
 		cfg.StressPollInterval,
 	)
+
+	if cfg.CouchDBStressRunnerURL != "" || len(cfg.DefaultCouchDBNodes) > 0 {
+		var couchStress orchestrator.StressClient
+		if cfg.CouchDBStressRunnerURL != "" {
+			couchStress = stressclient.New(cfg.CouchDBStressRunnerURL, cfg.CouchDBStressRunnerAPIKey, cfg.HTTPClientTimeout)
+		}
+		svc.ConfigureCouchDB(orchestrator.CouchDBConfig{
+			StressClient:    couchStress,
+			DefaultNodes:    cfg.DefaultCouchDBNodes,
+			DefaultPort:     cfg.DefaultCouchDBPort,
+			DefaultUsername: cfg.DefaultCouchDBUsername,
+			DefaultPassword: cfg.DefaultCouchDBPassword,
+		})
+	}
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -52,8 +72,8 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("go orchestrator listening on :%s (stress_runner=%s, cassandra_nodes=%v, node_exporter_port=%d)",
-			cfg.Port, cfg.StressRunnerURL, cfg.DefaultCassandraNodes, cfg.NodeExporterPort)
+		log.Printf("go orchestrator listening on :%s (cassandra_runner=%s, cassandra_nodes=%v, couchdb_runner=%s, couchdb_nodes=%v, node_exporter_port=%d)",
+			cfg.Port, cfg.StressRunnerURL, cfg.DefaultCassandraNodes, cfg.CouchDBStressRunnerURL, cfg.DefaultCouchDBNodes, cfg.NodeExporterPort)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("server error: %v", err)
 		}

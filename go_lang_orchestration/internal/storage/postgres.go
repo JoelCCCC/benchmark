@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/cassandra-benchmark/orchestrator/internal/models"
@@ -30,7 +31,7 @@ type Repository interface {
 		metrics []models.NodeMetricSample,
 	) error
 	GetRunDetail(ctx context.Context, runID string) (models.BenchmarkDetail, error)
-	ListRuns(ctx context.Context, limit, offset int) ([]models.BenchmarkRun, error)
+	ListRuns(ctx context.Context, limit, offset int, targetDB string) ([]models.BenchmarkRun, error)
 	GetRunMetrics(ctx context.Context, runID, nodeHost string) ([]models.NodeMetricSample, error)
 }
 
@@ -60,6 +61,19 @@ func NewPostgresRepo(ctx context.Context, databaseURL string) (*PostgresRepo, er
 	return &PostgresRepo{pool: pool}, nil
 }
 
+// EnsureSchema applies idempotent schema migrations so existing PostgreSQL instances upgrade cleanly in-place.
+func (r *PostgresRepo) EnsureSchema(ctx context.Context) error {
+	const migrationSQL = `
+		ALTER TABLE benchmark_runs
+			ADD COLUMN IF NOT EXISTS target_db TEXT NOT NULL DEFAULT 'cassandra';
+		CREATE INDEX IF NOT EXISTS idx_benchmark_runs_target_db ON benchmark_runs (target_db);
+	`
+	if _, err := r.pool.Exec(ctx, migrationSQL); err != nil {
+		return fmt.Errorf("apply schema migration: %w", err)
+	}
+	return nil
+}
+
 // Close releases all pooled database connections.
 func (r *PostgresRepo) Close() {
 	r.pool.Close()
@@ -72,19 +86,29 @@ func (r *PostgresRepo) Ping(ctx context.Context) error {
 
 // CreateRun inserts a new pending benchmark run into PostgreSQL.
 func (r *PostgresRepo) CreateRun(ctx context.Context, run models.BenchmarkRun) error {
+	targetDB := string(run.TargetDB)
+	if targetDB == "" {
+		targetDB = string(models.TargetDBCassandra)
+	}
+	nodes := run.TargetNodes
+	if len(nodes) == 0 {
+		nodes = run.CassandraNodes
+	}
+
 	const q = `
 		INSERT INTO benchmark_runs (
-			id, name, description, status, operation, cassandra_nodes,
+			id, name, description, target_db, status, operation, cassandra_nodes,
 			stress_config, stress_command, metrics_poll_interval_ms, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 	`
 	_, err := r.pool.Exec(ctx, q,
 		run.ID,
 		run.Name,
 		run.Description,
+		targetDB,
 		string(run.Status),
 		run.Operation,
-		run.CassandraNodes,
+		nodes,
 		run.StressConfig,
 		run.StressCommand,
 		run.MetricsPollIntervalMS,
@@ -93,7 +117,7 @@ func (r *PostgresRepo) CreateRun(ctx context.Context, run models.BenchmarkRun) e
 	return err
 }
 
-// MarkRunStarted updates a run to 'running' with the actual cassandra-stress command and timestamp.
+// MarkRunStarted updates a run to 'running' with the actual stress command and timestamp.
 func (r *PostgresRepo) MarkRunStarted(ctx context.Context, runID, stressCommand string, startedAt time.Time) error {
 	const q = `
 		UPDATE benchmark_runs
@@ -241,17 +265,18 @@ func (r *PostgresRepo) GetRunDetail(ctx context.Context, runID string) (models.B
 	var detail models.BenchmarkDetail
 
 	const runSQL = `
-		SELECT id, name, description, status, operation, cassandra_nodes,
+		SELECT id, name, description, COALESCE(target_db, 'cassandra'), status, operation, cassandra_nodes,
 		       stress_config, stress_command, metrics_poll_interval_ms,
 		       started_at, finished_at, duration_seconds, error_message, created_at
 		FROM benchmark_runs
 		WHERE id = $1
 	`
-	var statusStr string
+	var targetDBStr, statusStr string
 	err := r.pool.QueryRow(ctx, runSQL, runID).Scan(
 		&detail.Run.ID,
 		&detail.Run.Name,
 		&detail.Run.Description,
+		&targetDBStr,
 		&statusStr,
 		&detail.Run.Operation,
 		&detail.Run.CassandraNodes,
@@ -270,7 +295,9 @@ func (r *PostgresRepo) GetRunDetail(ctx context.Context, runID string) (models.B
 	if err != nil {
 		return models.BenchmarkDetail{}, err
 	}
+	detail.Run.TargetDB = models.TargetDB(targetDBStr)
 	detail.Run.Status = models.RunStatus(statusStr)
+	detail.Run.TargetNodes = append([]string(nil), detail.Run.CassandraNodes...)
 
 	const resSQL = `
 		SELECT run_id, op_rate, partition_rate, row_rate,
@@ -330,24 +357,42 @@ func (r *PostgresRepo) GetRunDetail(ctx context.Context, runID string) (models.B
 	return detail, nil
 }
 
-// ListRuns returns recent benchmark runs ordered newest-first.
-func (r *PostgresRepo) ListRuns(ctx context.Context, limit, offset int) ([]models.BenchmarkRun, error) {
+// ListRuns returns recent benchmark runs ordered newest-first, optionally filtered by targetDB.
+func (r *PostgresRepo) ListRuns(ctx context.Context, limit, offset int, targetDB string) ([]models.BenchmarkRun, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 20
 	}
 	if offset < 0 {
 		offset = 0
 	}
+	targetDB = strings.ToLower(strings.TrimSpace(targetDB))
 
-	const q = `
-		SELECT id, name, description, status, operation, cassandra_nodes,
-		       stress_config, stress_command, metrics_poll_interval_ms,
-		       started_at, finished_at, duration_seconds, error_message, created_at
-		FROM benchmark_runs
-		ORDER BY created_at DESC
-		LIMIT $1 OFFSET $2
-	`
-	rows, err := r.pool.Query(ctx, q, limit, offset)
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if targetDB != "" && targetDB != "all" {
+		const q = `
+			SELECT id, name, description, COALESCE(target_db, 'cassandra'), status, operation, cassandra_nodes,
+			       stress_config, stress_command, metrics_poll_interval_ms,
+			       started_at, finished_at, duration_seconds, error_message, created_at
+			FROM benchmark_runs
+			WHERE target_db = $3
+			ORDER BY created_at DESC
+			LIMIT $1 OFFSET $2
+		`
+		rows, err = r.pool.Query(ctx, q, limit, offset, targetDB)
+	} else {
+		const q = `
+			SELECT id, name, description, COALESCE(target_db, 'cassandra'), status, operation, cassandra_nodes,
+			       stress_config, stress_command, metrics_poll_interval_ms,
+			       started_at, finished_at, duration_seconds, error_message, created_at
+			FROM benchmark_runs
+			ORDER BY created_at DESC
+			LIMIT $1 OFFSET $2
+		`
+		rows, err = r.pool.Query(ctx, q, limit, offset)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -356,15 +401,17 @@ func (r *PostgresRepo) ListRuns(ctx context.Context, limit, offset int) ([]model
 	runs := make([]models.BenchmarkRun, 0)
 	for rows.Next() {
 		var run models.BenchmarkRun
-		var statusStr string
+		var targetDBStr, statusStr string
 		if err := rows.Scan(
-			&run.ID, &run.Name, &run.Description, &statusStr, &run.Operation, &run.CassandraNodes,
+			&run.ID, &run.Name, &run.Description, &targetDBStr, &statusStr, &run.Operation, &run.CassandraNodes,
 			&run.StressConfig, &run.StressCommand, &run.MetricsPollIntervalMS,
 			&run.StartedAt, &run.FinishedAt, &run.DurationSeconds, &run.ErrorMessage, &run.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
+		run.TargetDB = models.TargetDB(targetDBStr)
 		run.Status = models.RunStatus(statusStr)
+		run.TargetNodes = append([]string(nil), run.CassandraNodes...)
 		runs = append(runs, run)
 	}
 	return runs, rows.Err()

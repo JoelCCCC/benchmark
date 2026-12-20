@@ -45,8 +45,8 @@ echo "=============================================="
 
 # 1. Pre-flight health check
 echo "[Pre-flight] Checking orchestrator health..."
-HEALTH=$(curl -sf "$ORCH_URL/api/v1/health") || {
-  echo "[ERROR] Cannot reach $ORCH_URL/api/v1/health" >&2
+HEALTH=$(curl -sf "$ORCH_URL/api/v1/health?target=cassandra") || {
+  echo "[ERROR] Cannot reach $ORCH_URL/api/v1/health?target=cassandra" >&2
   exit 1
 }
 STATUS=$(echo "$HEALTH" | jq -r '.status')

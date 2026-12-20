@@ -49,7 +49,8 @@ func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {
-	status := h.svc.Health(r.Context())
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	status := h.svc.Health(r.Context(), target)
 	code := http.StatusOK
 	if status["status"] != "ok" {
 		code = http.StatusServiceUnavailable
@@ -58,6 +59,10 @@ func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleLiveNodeMetrics(w http.ResponseWriter, r *http.Request) {
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	if target == "" {
+		target = strings.TrimSpace(r.URL.Query().Get("target_db"))
+	}
 	var nodes []string
 	if raw := strings.TrimSpace(r.URL.Query().Get("nodes")); raw != "" {
 		for _, p := range strings.Split(raw, ",") {
@@ -66,21 +71,26 @@ func (h *Handler) handleLiveNodeMetrics(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	}
-	samples := h.svc.LiveNodeMetrics(r.Context(), nodes)
+	samples := h.svc.LiveNodeMetrics(r.Context(), target, nodes)
 	if len(samples) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "no cassandra nodes configured; pass ?nodes=ip1,ip2,ip3 or set DEFAULT_CASSANDRA_NODES",
+			"error": "no target nodes configured; pass ?nodes=ip1,ip2,ip3, ?target=cassandra|couchdb|all, or set DEFAULT_CASSANDRA_NODES / DEFAULT_COUCHDB_NODES",
 		})
 		return
 	}
+	if target == "" {
+		target = "cassandra"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"target":     target,
 		"sampled_at": time.Now().UTC(),
 		"nodes":      samples,
 	})
 }
 
 func (h *Handler) handlePrometheusTargets(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, h.svc.PrometheusTargets())
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	writeJSON(w, http.StatusOK, h.svc.PrometheusTargets(target))
 }
 
 func (h *Handler) handleStartBenchmark(w http.ResponseWriter, r *http.Request) {
@@ -103,17 +113,22 @@ func (h *Handler) handleStartBenchmark(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleListBenchmarks(w http.ResponseWriter, r *http.Request) {
 	limit := parseIntQuery(r, "limit", 20)
 	offset := parseIntQuery(r, "offset", 0)
+	targetDB := strings.TrimSpace(r.URL.Query().Get("target_db"))
+	if targetDB == "" {
+		targetDB = strings.TrimSpace(r.URL.Query().Get("target"))
+	}
 
-	runs, err := h.svc.ListRuns(r.Context(), limit, offset)
+	runs, err := h.svc.ListRuns(r.Context(), limit, offset, targetDB)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"runs":   runs,
-		"count":  len(runs),
-		"limit":  limit,
-		"offset": offset,
+		"runs":      runs,
+		"count":     len(runs),
+		"limit":     limit,
+		"offset":    offset,
+		"target_db": targetDB,
 	})
 }
 

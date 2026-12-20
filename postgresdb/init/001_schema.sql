@@ -1,4 +1,4 @@
--- CassandraDB Benchmark Persistence Schema
+-- Multi-Database Benchmark Persistence Schema (CassandraDB & CouchDB)
 -- Automatically executed on first PostgreSQL initialization.
 
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS benchmark_runs (
     id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name                    TEXT NOT NULL,
     description             TEXT NOT NULL DEFAULT '',
+    target_db               TEXT NOT NULL DEFAULT 'cassandra' CHECK (target_db IN ('cassandra', 'couchdb')),
     status                  TEXT NOT NULL CHECK (status IN ('pending', 'running', 'completed', 'failed', 'cancelled')),
     operation               TEXT NOT NULL,
     cassandra_nodes         TEXT[] NOT NULL,
@@ -23,6 +24,7 @@ CREATE TABLE IF NOT EXISTS benchmark_runs (
 
 CREATE INDEX IF NOT EXISTS idx_benchmark_runs_created_at ON benchmark_runs (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_benchmark_runs_status ON benchmark_runs (status);
+CREATE INDEX IF NOT EXISTS idx_benchmark_runs_target_db ON benchmark_runs (target_db);
 
 -- 2. Parsed cassandra-stress results (1-to-1 with a completed benchmark run)
 CREATE TABLE IF NOT EXISTS stress_results (

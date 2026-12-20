@@ -11,7 +11,8 @@ import (
 	"time"
 )
 
-// RunRequest matches the payload accepted by the cassandra_stress EC2 runner API.
+// RunRequest matches the payload accepted by both cassandra_stress and couchdb_stress EC2 runner APIs.
+// Engine-specific fields use omitempty so each runner's strict JSON decoder only sees its own fields.
 type RunRequest struct {
 	RunID             string   `json:"run_id,omitempty"`
 	Operation         string   `json:"operation"`
@@ -24,9 +25,16 @@ type RunRequest struct {
 	ConsistencyLevel  string   `json:"consistency_level,omitempty"`
 	ReplicationFactor int      `json:"replication_factor,omitempty"`
 	Keyspace          string   `json:"keyspace,omitempty"`
+	Database          string   `json:"database,omitempty"`
+	Shards            int      `json:"shards,omitempty"`
+	DocSizeBytes      int      `json:"doc_size_bytes,omitempty"`
+	BatchSize         int      `json:"batch_size,omitempty"`
+	KeyPopulation     int64    `json:"key_population,omitempty"`
+	RecreateDB        *bool    `json:"recreate_db,omitempty"`
 	MixedRatio        string   `json:"mixed_ratio,omitempty"`
 	Profile           string   `json:"profile,omitempty"`
 	ProfileOps        string   `json:"profile_ops,omitempty"`
+	Script            string   `json:"script,omitempty"`
 	Username          string   `json:"username,omitempty"`
 	Password          string   `json:"password,omitempty"`
 	ExtraArgs         []string `json:"extra_args,omitempty"`

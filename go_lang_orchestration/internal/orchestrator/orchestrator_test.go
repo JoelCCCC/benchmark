@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -87,7 +88,7 @@ func (f *fakeRepo) GetRunDetail(_ context.Context, runID string) (models.Benchma
 	return models.BenchmarkDetail{Run: r, StressResult: f.results[runID]}, nil
 }
 
-func (f *fakeRepo) ListRuns(_ context.Context, _, _ int) ([]models.BenchmarkRun, error) {
+func (f *fakeRepo) ListRuns(_ context.Context, _, _ int, _ string) ([]models.BenchmarkRun, error) {
 	return nil, nil
 }
 
@@ -98,17 +99,23 @@ func (f *fakeRepo) GetRunMetrics(_ context.Context, runID, _ string) ([]models.N
 }
 
 type fakeStressClient struct {
-	polls atomic.Int32
+	polls     atomic.Int32
+	lastReq   stressclient.RunRequest
+	healthErr error
+	mu        sync.Mutex
 }
 
-func (f *fakeStressClient) Health(context.Context) error { return nil }
+func (f *fakeStressClient) Health(context.Context) error { return f.healthErr }
 
 func (f *fakeStressClient) StartJob(_ context.Context, req stressclient.RunRequest) (stressclient.JobResponse, error) {
+	f.mu.Lock()
+	f.lastReq = req
+	f.mu.Unlock()
 	return stressclient.JobResponse{
 		ID:        "job-123",
 		RunID:     req.RunID,
 		Status:    "running",
-		Command:   "cassandra-stress write duration=2s",
+		Command:   "stress-cmd " + req.Operation,
 		StartedAt: time.Now().UTC(),
 	}, nil
 }
@@ -169,6 +176,9 @@ func TestOrchestratorEndToEndFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartBenchmark failed: %v", err)
 	}
+	if run.TargetDB != models.TargetDBCassandra {
+		t.Fatalf("expected TargetDB=cassandra, got %q", run.TargetDB)
+	}
 
 	select {
 	case <-repo.doneCh:
@@ -207,22 +217,141 @@ func TestOrchestratorEndToEndFlow(t *testing.T) {
 	}
 }
 
-func TestPrometheusTargets(t *testing.T) {
+func TestOrchestratorCouchDBFlowAndScrubbing(t *testing.T) {
+	var nodes []string
+	for i := 0; i < 3; i++ {
+		var counter atomic.Int64
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := counter.Add(1)
+			fmt.Fprintf(w, "node_cpu_seconds_total{cpu=\"0\",mode=\"idle\"} %d.0\n", n*5)
+			fmt.Fprintf(w, "node_cpu_seconds_total{cpu=\"0\",mode=\"user\"} %d.0\n", n*5)
+			fmt.Fprintln(w, "node_memory_MemTotal_bytes 4294967296")
+			fmt.Fprintln(w, "node_memory_MemAvailable_bytes 2147483648")
+			fmt.Fprintln(w, "node_load1 0.80")
+		}))
+		defer srv.Close()
+		nodes = append(nodes, srv.URL)
+	}
+
+	repo := newFakeRepo()
+	cassStress := &fakeStressClient{}
+	couchStress := &fakeStressClient{}
+	collector := metrics.NewCollector(9100, 2*time.Second)
+
+	svc := New(repo, cassStress, collector, []string{"10.0.1.41"}, 9100, 250, 500*time.Millisecond)
+	svc.ConfigureCouchDB(CouchDBConfig{
+		StressClient:    couchStress,
+		DefaultNodes:    nodes,
+		DefaultPort:     5984,
+		DefaultUsername: "admin",
+		DefaultPassword: "top-secret-password",
+	})
+
+	run, err := svc.StartBenchmark(context.Background(), models.BenchmarkRequest{
+		Name:       "3-node couchdb write",
+		TargetDB:   "couchdb",
+		Operation:  "write",
+		Operations: 10000,
+		Threads:    32,
+	})
+	if err != nil {
+		t.Fatalf("StartBenchmark couchdb failed: %v", err)
+	}
+	if run.TargetDB != models.TargetDBCouchDB {
+		t.Fatalf("expected TargetDB=couchdb, got %q", run.TargetDB)
+	}
+	if strings.Contains(string(run.StressConfig), "top-secret-password") {
+		t.Fatalf("couchdb password leaked into stored stress_config: %s", string(run.StressConfig))
+	}
+
+	select {
+	case <-repo.doneCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for couchdb benchmark run completion")
+	}
+
+	couchStress.mu.Lock()
+	sentReq := couchStress.lastReq
+	couchStress.mu.Unlock()
+	if sentReq.Username != "admin" || sentReq.Password != "top-secret-password" {
+		t.Errorf("expected default CouchDB credentials forwarded to runner, got user=%q", sentReq.Username)
+	}
+	if sentReq.Database != "bench_db" || sentReq.Port != 5984 {
+		t.Errorf("expected database=bench_db port=5984, got db=%q port=%d", sentReq.Database, sentReq.Port)
+	}
+	if sentReq.ConsistencyLevel != "" || sentReq.Keyspace != "" {
+		t.Errorf("cassandra-only fields must not be sent to couchdb runner: %+v", sentReq)
+	}
+
+	samples, _ := repo.GetRunMetrics(context.Background(), run.ID, "")
+	if len(samples) < 3 {
+		t.Fatalf("expected at least 3 CouchDB node metric samples, got %d", len(samples))
+	}
+	seenNodes := make(map[string]bool)
+	for _, s := range samples {
+		seenNodes[s.NodeHost] = true
+		if s.ScrapeError != nil {
+			t.Errorf("unexpected scrape error on %s: %s", s.NodeHost, *s.ScrapeError)
+		}
+		if s.RAMUsagePercent != 50.0 {
+			t.Errorf("node %s RAMUsagePercent = %.2f, want 50.00", s.NodeHost, s.RAMUsagePercent)
+		}
+	}
+	if len(seenNodes) != 3 {
+		t.Errorf("expected metrics from all 3 CouchDB nodes, got %d", len(seenNodes))
+	}
+}
+
+func TestPrometheusTargetsMultiDB(t *testing.T) {
 	svc := New(newFakeRepo(), &fakeStressClient{}, metrics.NewCollector(9100, time.Second),
 		[]string{"10.0.1.41", "10.0.1.42", "10.0.1.43:9200"}, 9100, 1000, time.Second)
+	svc.ConfigureCouchDB(CouchDBConfig{
+		StressClient: &fakeStressClient{},
+		DefaultNodes: []string{"10.0.1.51", "10.0.1.52", "10.0.1.53"},
+	})
 
-	groups := svc.PrometheusTargets()
-	if len(groups) != 3 {
-		t.Fatalf("expected 3 target groups, got %d", len(groups))
+	allGroups := svc.PrometheusTargets("")
+	if len(allGroups) != 6 {
+		t.Fatalf("expected 6 target groups (3 cassandra + 3 couchdb), got %d", len(allGroups))
 	}
-	wantTargets := []string{"10.0.1.41:9100", "10.0.1.42:9100", "10.0.1.43:9200"}
-	for i, want := range wantTargets {
-		if len(groups[i].Targets) != 1 || groups[i].Targets[0] != want {
-			t.Errorf("group %d target = %v, want [%s]", i, groups[i].Targets, want)
+
+	cassGroups := svc.PrometheusTargets("cassandra")
+	if len(cassGroups) != 3 {
+		t.Fatalf("expected 3 cassandra groups, got %d", len(cassGroups))
+	}
+	wantCass := []string{"10.0.1.41:9100", "10.0.1.42:9100", "10.0.1.43:9200"}
+	for i, want := range wantCass {
+		if len(cassGroups[i].Targets) != 1 || cassGroups[i].Targets[0] != want {
+			t.Errorf("cassandra group %d target = %v, want [%s]", i, cassGroups[i].Targets, want)
 		}
-		wantName := fmt.Sprintf("cassandra-node-%d", i+1)
-		if groups[i].Labels["node_name"] != wantName {
-			t.Errorf("group %d node_name = %q, want %q", i, groups[i].Labels["node_name"], wantName)
+		if cassGroups[i].Labels["node_name"] != fmt.Sprintf("cassandra-node-%d", i+1) {
+			t.Errorf("cassandra group %d node_name = %q", i, cassGroups[i].Labels["node_name"])
 		}
+	}
+
+	couchGroups := svc.PrometheusTargets("couchdb")
+	if len(couchGroups) != 3 {
+		t.Fatalf("expected 3 couchdb groups, got %d", len(couchGroups))
+	}
+	if couchGroups[0].Labels["cluster"] != "couchdb-cluster" || couchGroups[0].Labels["node_name"] != "couchdb-node-1" {
+		t.Errorf("unexpected couchdb labels: %+v", couchGroups[0].Labels)
+	}
+}
+
+func TestHealthScopedByTarget(t *testing.T) {
+	cass := &fakeStressClient{healthErr: fmt.Errorf("cassandra runner offline")}
+	couch := &fakeStressClient{}
+
+	svc := New(newFakeRepo(), cass, metrics.NewCollector(9100, time.Second), nil, 9100, 1000, time.Second)
+	svc.ConfigureCouchDB(CouchDBConfig{StressClient: couch, DefaultNodes: []string{"10.0.1.51"}})
+
+	hCouch := svc.Health(context.Background(), "couchdb")
+	if hCouch["status"] != "ok" {
+		t.Errorf("expected health?target=couchdb to be ok when couchdb runner is up, got %+v", hCouch)
+	}
+
+	hCass := svc.Health(context.Background(), "cassandra")
+	if hCass["status"] != "degraded" {
+		t.Errorf("expected health?target=cassandra to be degraded when cassandra runner is down, got %+v", hCass)
 	}
 }

@@ -20,7 +20,7 @@ func TestDashboardRoute(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
 		t.Fatalf("GET / Content-Type = %q, want text/html", ct)
 	}
-	if !strings.Contains(rec.Body.String(), "CassandraDB Benchmark Dashboard") {
-		t.Fatalf("GET / body missing dashboard title")
+	if !strings.Contains(rec.Body.String(), "Benchmark Dashboard") || !strings.Contains(rec.Body.String(), "CouchDB") {
+		t.Fatalf("GET / body missing multi-DB dashboard title")
 	}
 }

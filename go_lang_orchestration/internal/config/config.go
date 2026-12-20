@@ -15,6 +15,12 @@ type Config struct {
 	StressRunnerURL              string
 	StressRunnerAPIKey           string
 	DefaultCassandraNodes        []string
+	CouchDBStressRunnerURL       string
+	CouchDBStressRunnerAPIKey    string
+	DefaultCouchDBNodes          []string
+	DefaultCouchDBPort           int
+	DefaultCouchDBUsername       string
+	DefaultCouchDBPassword       string
 	NodeExporterPort             int
 	DefaultMetricsPollIntervalMS int
 	StressPollInterval           time.Duration
@@ -23,12 +29,24 @@ type Config struct {
 
 // Load reads configuration from environment variables with sensible defaults.
 func Load() (Config, error) {
+	sharedKey := strings.TrimSpace(os.Getenv("STRESS_RUNNER_API_KEY"))
+	couchKey := strings.TrimSpace(os.Getenv("COUCHDB_STRESS_RUNNER_API_KEY"))
+	if couchKey == "" {
+		couchKey = sharedKey
+	}
+
 	cfg := Config{
 		Port:                         envOrDefault("PORT", "8080"),
 		DatabaseURL:                  strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		StressRunnerURL:              strings.TrimRight(envOrDefault("STRESS_RUNNER_URL", "http://localhost:8081"), "/"),
-		StressRunnerAPIKey:           strings.TrimSpace(os.Getenv("STRESS_RUNNER_API_KEY")),
+		StressRunnerAPIKey:           sharedKey,
 		DefaultCassandraNodes:        parseCSV(os.Getenv("DEFAULT_CASSANDRA_NODES")),
+		CouchDBStressRunnerURL:       strings.TrimRight(strings.TrimSpace(os.Getenv("COUCHDB_STRESS_RUNNER_URL")), "/"),
+		CouchDBStressRunnerAPIKey:    couchKey,
+		DefaultCouchDBNodes:          parseCSV(os.Getenv("DEFAULT_COUCHDB_NODES")),
+		DefaultCouchDBPort:           envIntOrDefault("COUCHDB_PORT", 5984),
+		DefaultCouchDBUsername:       strings.TrimSpace(os.Getenv("COUCHDB_USERNAME")),
+		DefaultCouchDBPassword:       os.Getenv("COUCHDB_PASSWORD"),
 		NodeExporterPort:             envIntOrDefault("NODE_EXPORTER_PORT", 9100),
 		DefaultMetricsPollIntervalMS: envIntOrDefault("DEFAULT_METRICS_POLL_INTERVAL_MS", 1000),
 		StressPollInterval:           time.Duration(envIntOrDefault("STRESS_POLL_INTERVAL_MS", 2000)) * time.Millisecond,

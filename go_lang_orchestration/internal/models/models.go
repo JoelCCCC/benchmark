@@ -5,6 +5,14 @@ import (
 	"time"
 )
 
+// TargetDB identifies which database engine a benchmark targets.
+type TargetDB string
+
+const (
+	TargetDBCassandra TargetDB = "cassandra"
+	TargetDBCouchDB   TargetDB = "couchdb"
+)
+
 // RunStatus represents the lifecycle state of a benchmark run.
 type RunStatus string
 
@@ -16,23 +24,35 @@ const (
 	RunStatusCancelled RunStatus = "cancelled"
 )
 
-// BenchmarkRequest is the HTTP payload to trigger a new Cassandra benchmark run.
+// BenchmarkRequest is the HTTP payload to trigger a new CassandraDB or CouchDB benchmark run.
 type BenchmarkRequest struct {
 	Name                  string   `json:"name"`
 	Description           string   `json:"description,omitempty"`
-	Operation             string   `json:"operation"`                    // write, read, mixed, user, counter_write, counter_read
+	TargetDB              string   `json:"target_db,omitempty"`          // "cassandra" (default) or "couchdb"
+	Operation             string   `json:"operation"`                    // Cassandra: write, read, mixed, user, counter_write, counter_read; CouchDB: write, read, mixed, bulk_write, custom
+	Nodes                 []string `json:"nodes,omitempty"`              // Generic target node override
 	CassandraNodes        []string `json:"cassandra_nodes,omitempty"`    // Defaults to DEFAULT_CASSANDRA_NODES
-	CQLPort               int      `json:"cql_port,omitempty"`           // Default 9042
-	Operations            int64    `json:"operations,omitempty"`         // n=<count>
+	CouchDBNodes          []string `json:"couchdb_nodes,omitempty"`      // Defaults to DEFAULT_COUCHDB_NODES
+	Port                  int      `json:"port,omitempty"`               // Generic port override
+	CQLPort               int      `json:"cql_port,omitempty"`           // Default 9042 (Cassandra)
+	CouchDBPort           int      `json:"couchdb_port,omitempty"`       // Default 5984 (CouchDB)
+	Operations            int64    `json:"operations,omitempty"`         // n=<count> or k6 shared-iterations
 	Duration              string   `json:"duration,omitempty"`           // e.g. "60s", "5m"
-	Threads               int      `json:"threads,omitempty"`            // Default 16
+	Threads               int      `json:"threads,omitempty"`            // Default 16 (Cassandra threads / k6 VUs)
 	FixedRate             string   `json:"fixed_rate,omitempty"`         // e.g. "10000/s"
-	ConsistencyLevel      string   `json:"consistency_level,omitempty"`  // e.g. LOCAL_ONE, QUORUM, LOCAL_QUORUM
-	ReplicationFactor     int      `json:"replication_factor,omitempty"` // e.g. 3
-	Keyspace              string   `json:"keyspace,omitempty"`
-	MixedRatio            string   `json:"mixed_ratio,omitempty"`        // e.g. "ratio(write=1,read=1)"
-	Profile               string   `json:"profile,omitempty"`            // YAML profile filename on stress EC2
+	ConsistencyLevel      string   `json:"consistency_level,omitempty"`  // Cassandra: LOCAL_ONE, QUORUM, LOCAL_QUORUM
+	ReplicationFactor     int      `json:"replication_factor,omitempty"` // Cassandra RF or CouchDB n= (default 3)
+	Keyspace              string   `json:"keyspace,omitempty"`           // Cassandra keyspace
+	Database              string   `json:"database,omitempty"`           // CouchDB database name (default "bench_db")
+	Shards                int      `json:"shards,omitempty"`             // CouchDB optional q= shards
+	DocSizeBytes          int      `json:"doc_size_bytes,omitempty"`     // CouchDB document payload size (default 512)
+	BatchSize             int      `json:"batch_size,omitempty"`         // CouchDB bulk_write batch size (default 50)
+	KeyPopulation         int64    `json:"key_population,omitempty"`     // CouchDB read/mixed key range 1..N
+	RecreateDB            *bool    `json:"recreate_db,omitempty"`        // CouchDB drop+create DB before write/bulk_write
+	MixedRatio            string   `json:"mixed_ratio,omitempty"`        // e.g. "ratio(write=1,read=3)"
+	Profile               string   `json:"profile,omitempty"`            // Cassandra YAML profile filename on stress EC2
 	ProfileOps            string   `json:"profile_ops,omitempty"`        // e.g. "ops(insert=1,read_by_id=1)"
+	Script                string   `json:"script,omitempty"`             // CouchDB custom k6 script filename in scripts dir
 	Username              string   `json:"username,omitempty"`
 	Password              string   `json:"password,omitempty"`
 	ExtraArgs             []string `json:"extra_args,omitempty"`
@@ -44,8 +64,10 @@ type BenchmarkRun struct {
 	ID                    string          `json:"id"`
 	Name                  string          `json:"name"`
 	Description           string          `json:"description"`
+	TargetDB              TargetDB        `json:"target_db"`
 	Status                RunStatus       `json:"status"`
 	Operation             string          `json:"operation"`
+	TargetNodes           []string        `json:"target_nodes"`
 	CassandraNodes        []string        `json:"cassandra_nodes"`
 	StressConfig          json.RawMessage `json:"stress_config"`
 	StressCommand         string          `json:"stress_command"`
@@ -82,7 +104,7 @@ type StressResult struct {
 	CreatedAt                 time.Time `json:"created_at,omitempty"`
 }
 
-// NodeMetricSample represents a single CPU & RAM sample from one Cassandra node.
+// NodeMetricSample represents a single CPU & RAM sample from one database node.
 type NodeMetricSample struct {
 	ID                int64     `json:"id,omitempty"`
 	RunID             string    `json:"run_id,omitempty"`
@@ -97,7 +119,7 @@ type NodeMetricSample struct {
 	ScrapeError       *string   `json:"scrape_error,omitempty"`
 }
 
-// NodeResourceSummary represents aggregated CPU & RAM consumption for one Cassandra node during a run.
+// NodeResourceSummary represents aggregated CPU & RAM consumption for one database node during a run.
 type NodeResourceSummary struct {
 	RunID           string   `json:"run_id"`
 	NodeHost        string   `json:"node_host"`

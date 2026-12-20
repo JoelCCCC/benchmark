@@ -17,7 +17,7 @@ import (
 	"github.com/cassandra-benchmark/orchestrator/internal/stressclient"
 )
 
-// StressClient abstracts calls to the remote cassandra_stress EC2 instance.
+// StressClient abstracts calls to a remote stress runner (cassandra_stress or couchdb_stress).
 type StressClient interface {
 	Health(ctx context.Context) error
 	StartJob(ctx context.Context, payload stressclient.RunRequest) (stressclient.JobResponse, error)
@@ -25,23 +25,38 @@ type StressClient interface {
 	CancelJob(ctx context.Context, jobID string) error
 }
 
-// MetricsCollector abstracts CPU/RAM scraping from Cassandra nodes.
+// MetricsCollector abstracts CPU/RAM scraping from database cluster nodes via node_exporter.
 type MetricsCollector interface {
 	NewSession(runID string, nodes []string) *metrics.Session
 	LiveSnapshot(ctx context.Context, nodes []string, sampleWindow time.Duration) []models.NodeMetricSample
 }
 
+// CouchDBConfig holds optional CouchDB benchmark settings for the orchestrator.
+type CouchDBConfig struct {
+	StressClient    StressClient
+	DefaultNodes    []string
+	DefaultPort     int
+	DefaultUsername string
+	DefaultPassword string
+}
+
 type activeRun struct {
 	cancel      context.CancelFunc
 	stressJobID string
+	targetDB    models.TargetDB
 }
 
-// Service orchestrates benchmark runs across cassandra_stress EC2, Cassandra node_exporters, and PostgreSQL.
+// Service orchestrates benchmark runs across CassandraDB and CouchDB clusters, node_exporters, and PostgreSQL.
 type Service struct {
 	repo                  storage.Repository
-	stress                StressClient
+	cassandraStress       StressClient
+	couchdbStress         StressClient
 	collector             MetricsCollector
 	defaultCassandraNodes []string
+	defaultCouchDBNodes   []string
+	defaultCouchDBPort    int
+	defaultCouchDBUser    string
+	defaultCouchDBPass    string
 	nodeExporterPort      int
 	defaultPollIntervalMS int
 	stressPollInterval    time.Duration
@@ -50,10 +65,10 @@ type Service struct {
 	active map[string]*activeRun
 }
 
-// New creates a new Orchestrator Service.
+// New creates a new Orchestrator Service configured for CassandraDB (and optionally CouchDB via ConfigureCouchDB).
 func New(
 	repo storage.Repository,
-	stress StressClient,
+	cassandraStress StressClient,
 	collector MetricsCollector,
 	defaultCassandraNodes []string,
 	nodeExporterPort int,
@@ -71,9 +86,10 @@ func New(
 	}
 	return &Service{
 		repo:                  repo,
-		stress:                stress,
+		cassandraStress:       cassandraStress,
 		collector:             collector,
 		defaultCassandraNodes: append([]string(nil), defaultCassandraNodes...),
+		defaultCouchDBPort:    5984,
 		nodeExporterPort:      nodeExporterPort,
 		defaultPollIntervalMS: defaultPollIntervalMS,
 		stressPollInterval:    stressPollInterval,
@@ -81,27 +97,88 @@ func New(
 	}
 }
 
+// ConfigureCouchDB enables CouchDB benchmarking on this orchestrator service.
+func (s *Service) ConfigureCouchDB(cfg CouchDBConfig) {
+	s.couchdbStress = cfg.StressClient
+	s.defaultCouchDBNodes = append([]string(nil), cfg.DefaultNodes...)
+	if cfg.DefaultPort > 0 {
+		s.defaultCouchDBPort = cfg.DefaultPort
+	} else {
+		s.defaultCouchDBPort = 5984
+	}
+	s.defaultCouchDBUser = cfg.DefaultUsername
+	s.defaultCouchDBPass = cfg.DefaultPassword
+}
+
 // StartBenchmark validates the request, persists a pending run, and launches async execution.
 func (s *Service) StartBenchmark(ctx context.Context, req models.BenchmarkRequest) (models.BenchmarkRun, error) {
 	if strings.TrimSpace(req.Name) == "" {
 		return models.BenchmarkRun{}, errors.New("name is required")
 	}
-	op := strings.ToLower(strings.TrimSpace(req.Operation))
-	switch op {
-	case "write", "read", "mixed", "user", "counter_write", "counter_read":
-	default:
-		return models.BenchmarkRun{}, fmt.Errorf("invalid operation %q (allowed: write, read, mixed, user, counter_write, counter_read)", req.Operation)
-	}
-	req.Operation = op
 
-	nodes := req.CassandraNodes
-	if len(nodes) == 0 {
-		nodes = append([]string(nil), s.defaultCassandraNodes...)
+	targetDB, err := normalizeTargetDB(req.TargetDB)
+	if err != nil {
+		return models.BenchmarkRun{}, err
 	}
-	if len(nodes) == 0 {
-		return models.BenchmarkRun{}, errors.New("cassandra_nodes is required (or set DEFAULT_CASSANDRA_NODES)")
+	req.TargetDB = string(targetDB)
+
+	op := strings.ToLower(strings.TrimSpace(req.Operation))
+	var (
+		client StressClient
+		nodes  []string
+	)
+
+	switch targetDB {
+	case models.TargetDBCassandra:
+		switch op {
+		case "write", "read", "mixed", "user", "counter_write", "counter_read":
+		default:
+			return models.BenchmarkRun{}, fmt.Errorf("invalid cassandra operation %q (allowed: write, read, mixed, user, counter_write, counter_read)", req.Operation)
+		}
+		if s.cassandraStress == nil {
+			return models.BenchmarkRun{}, errors.New("cassandra stress runner is not configured (set STRESS_RUNNER_URL)")
+		}
+		client = s.cassandraStress
+		nodes = firstNonEmpty(req.Nodes, req.CassandraNodes, s.defaultCassandraNodes)
+		if len(nodes) == 0 {
+			return models.BenchmarkRun{}, errors.New("cassandra_nodes is required (or set DEFAULT_CASSANDRA_NODES)")
+		}
+		req.CassandraNodes = nodes
+		req.Nodes = nodes
+
+	case models.TargetDBCouchDB:
+		switch op {
+		case "write", "read", "mixed", "bulk_write", "custom":
+		default:
+			return models.BenchmarkRun{}, fmt.Errorf("invalid couchdb operation %q (allowed: write, read, mixed, bulk_write, custom)", req.Operation)
+		}
+		if s.couchdbStress == nil {
+			return models.BenchmarkRun{}, errors.New("couchdb stress runner is not configured (set COUCHDB_STRESS_RUNNER_URL)")
+		}
+		client = s.couchdbStress
+		nodes = firstNonEmpty(req.Nodes, req.CouchDBNodes, s.defaultCouchDBNodes)
+		if len(nodes) == 0 {
+			return models.BenchmarkRun{}, errors.New("couchdb_nodes is required (or set DEFAULT_COUCHDB_NODES)")
+		}
+		req.CouchDBNodes = nodes
+		req.Nodes = nodes
+
+		// Apply default CouchDB port and credentials when not overridden in the request
+		if req.Port <= 0 && req.CouchDBPort <= 0 {
+			req.CouchDBPort = s.defaultCouchDBPort
+		}
+		if strings.TrimSpace(req.Username) == "" && s.defaultCouchDBUser != "" {
+			req.Username = s.defaultCouchDBUser
+			if req.Password == "" {
+				req.Password = s.defaultCouchDBPass
+			}
+		}
+		if strings.TrimSpace(req.Database) == "" {
+			req.Database = "bench_db"
+		}
 	}
-	req.CassandraNodes = nodes
+
+	req.Operation = op
 
 	pollMS := req.MetricsPollIntervalMS
 	if pollMS <= 0 {
@@ -126,9 +203,11 @@ func (s *Service) StartBenchmark(ctx context.Context, req models.BenchmarkReques
 		ID:                    newUUIDv4(),
 		Name:                  strings.TrimSpace(req.Name),
 		Description:           strings.TrimSpace(req.Description),
+		TargetDB:              targetDB,
 		Status:                models.RunStatusPending,
 		Operation:             req.Operation,
-		CassandraNodes:        nodes,
+		TargetNodes:           append([]string(nil), nodes...),
+		CassandraNodes:        append([]string(nil), nodes...),
 		StressConfig:          cfgJSON,
 		MetricsPollIntervalMS: pollMS,
 		CreatedAt:             time.Now().UTC(),
@@ -140,15 +219,15 @@ func (s *Service) StartBenchmark(ctx context.Context, req models.BenchmarkReques
 
 	runCtx, cancel := context.WithCancel(context.Background())
 	s.mu.Lock()
-	s.active[run.ID] = &activeRun{cancel: cancel}
+	s.active[run.ID] = &activeRun{cancel: cancel, targetDB: targetDB}
 	s.mu.Unlock()
 
-	go s.executeRun(runCtx, run, req)
+	go s.executeRun(runCtx, run, req, client)
 
 	return run, nil
 }
 
-func (s *Service) executeRun(ctx context.Context, run models.BenchmarkRun, req models.BenchmarkRequest) {
+func (s *Service) executeRun(ctx context.Context, run models.BenchmarkRun, req models.BenchmarkRequest, client StressClient) {
 	defer func() {
 		s.mu.Lock()
 		delete(s.active, run.ID)
@@ -157,37 +236,71 @@ func (s *Service) executeRun(ctx context.Context, run models.BenchmarkRun, req m
 
 	startedAt := time.Now().UTC()
 
-	// 1. Prime CPU counters across all Cassandra nodes BEFORE stress begins
-	sess := s.collector.NewSession(run.ID, run.CassandraNodes)
+	// 1. Prime CPU counters across all target database nodes BEFORE stress begins
+	sess := s.collector.NewSession(run.ID, run.TargetNodes)
 	primeCtx, primeCancel := context.WithTimeout(ctx, 5*time.Second)
 	sess.Prime(primeCtx)
 	primeCancel()
 
-	// 2. Call the cassandra_stress EC2 instance to start the benchmark
-	stressReq := stressclient.RunRequest{
-		RunID:             run.ID,
-		Operation:         req.Operation,
-		Nodes:             req.CassandraNodes,
-		Port:              req.CQLPort,
-		Operations:        req.Operations,
-		Duration:          req.Duration,
-		Threads:           req.Threads,
-		FixedRate:         req.FixedRate,
-		ConsistencyLevel:  req.ConsistencyLevel,
-		ReplicationFactor: req.ReplicationFactor,
-		Keyspace:          req.Keyspace,
-		MixedRatio:        req.MixedRatio,
-		Profile:           req.Profile,
-		ProfileOps:        req.ProfileOps,
-		Username:          req.Username,
-		Password:          req.Password,
-		ExtraArgs:         req.ExtraArgs,
+	// 2. Build engine-specific stress request (keeping JSON clean for each runner's DisallowUnknownFields)
+	var stressReq stressclient.RunRequest
+	if run.TargetDB == models.TargetDBCouchDB {
+		port := req.Port
+		if port <= 0 {
+			port = req.CouchDBPort
+		}
+		stressReq = stressclient.RunRequest{
+			RunID:             run.ID,
+			Operation:         req.Operation,
+			Nodes:             run.TargetNodes,
+			Port:              port,
+			Operations:        req.Operations,
+			Duration:          req.Duration,
+			Threads:           req.Threads,
+			FixedRate:         req.FixedRate,
+			ReplicationFactor: req.ReplicationFactor,
+			Database:          req.Database,
+			Shards:            req.Shards,
+			DocSizeBytes:      req.DocSizeBytes,
+			BatchSize:         req.BatchSize,
+			KeyPopulation:     req.KeyPopulation,
+			RecreateDB:        req.RecreateDB,
+			MixedRatio:        req.MixedRatio,
+			Script:            req.Script,
+			Username:          req.Username,
+			Password:          req.Password,
+			ExtraArgs:         req.ExtraArgs,
+		}
+	} else {
+		port := req.Port
+		if port <= 0 {
+			port = req.CQLPort
+		}
+		stressReq = stressclient.RunRequest{
+			RunID:             run.ID,
+			Operation:         req.Operation,
+			Nodes:             run.TargetNodes,
+			Port:              port,
+			Operations:        req.Operations,
+			Duration:          req.Duration,
+			Threads:           req.Threads,
+			FixedRate:         req.FixedRate,
+			ConsistencyLevel:  req.ConsistencyLevel,
+			ReplicationFactor: req.ReplicationFactor,
+			Keyspace:          req.Keyspace,
+			MixedRatio:        req.MixedRatio,
+			Profile:           req.Profile,
+			ProfileOps:        req.ProfileOps,
+			Username:          req.Username,
+			Password:          req.Password,
+			ExtraArgs:         req.ExtraArgs,
+		}
 	}
 
-	job, err := s.stress.StartJob(ctx, stressReq)
+	job, err := client.StartJob(ctx, stressReq)
 	if err != nil {
-		log.Printf("run=%s failed to start stress job: %v", run.ID, err)
-		errStr := "failed to start cassandra-stress job: " + err.Error()
+		log.Printf("run=%s target=%s failed to start stress job: %v", run.ID, run.TargetDB, err)
+		errStr := fmt.Sprintf("failed to start %s stress job: %v", run.TargetDB, err)
 		finishedAt := time.Now().UTC()
 		_ = s.repo.SaveRunCompletion(
 			context.Background(),
@@ -212,13 +325,13 @@ func (s *Service) executeRun(ctx context.Context, run models.BenchmarkRun, req m
 		log.Printf("run=%s warning: failed to mark run started: %v", run.ID, err)
 	}
 
-	// 3. Collect CPU & RAM metrics from all Cassandra nodes concurrently while cassandra-stress runs
+	// 3. Collect CPU & RAM metrics from all target nodes concurrently while the stress runner executes
 	metricsCtx, stopMetrics := context.WithCancel(context.Background())
 	var (
-		metricsMu      sync.Mutex
-		collected      []models.NodeMetricSample
-		metricsWG      sync.WaitGroup
-		pollInterval   = time.Duration(run.MetricsPollIntervalMS) * time.Millisecond
+		metricsMu    sync.Mutex
+		collected    []models.NodeMetricSample
+		metricsWG    sync.WaitGroup
+		pollInterval = time.Duration(run.MetricsPollIntervalMS) * time.Millisecond
 	)
 
 	metricsWG.Add(1)
@@ -249,7 +362,7 @@ func (s *Service) executeRun(ctx context.Context, run models.BenchmarkRun, req m
 	}()
 
 	// 4. Poll the stress runner until the test finishes (or is cancelled)
-	finalJob, finalStatus, errMsg := s.waitForStressJob(ctx, job.ID)
+	finalJob, finalStatus, errMsg := s.waitForStressJob(ctx, client, run.TargetDB, job.ID)
 
 	// 5. Stop background metrics collection and capture one final sample
 	stopMetrics()
@@ -309,14 +422,14 @@ func (s *Service) executeRun(ctx context.Context, run models.BenchmarkRun, req m
 		stressResult,
 		collected,
 	); err != nil {
-		log.Printf("run=%s ERROR persisting results to postgres: %v", run.ID, err)
+		log.Printf("run=%s target=%s ERROR persisting results to postgres: %v", run.ID, run.TargetDB, err)
 		return
 	}
 
-	log.Printf("run=%s finished status=%s duration=%.2fs metric_samples=%d", run.ID, finalStatus, durationSec, len(collected))
+	log.Printf("run=%s target=%s finished status=%s duration=%.2fs metric_samples=%d", run.ID, run.TargetDB, finalStatus, durationSec, len(collected))
 }
 
-func (s *Service) waitForStressJob(ctx context.Context, jobID string) (stressclient.JobResponse, models.RunStatus, *string) {
+func (s *Service) waitForStressJob(ctx context.Context, client StressClient, targetDB models.TargetDB, jobID string) (stressclient.JobResponse, models.RunStatus, *string) {
 	ticker := time.NewTicker(s.stressPollInterval)
 	defer ticker.Stop()
 
@@ -327,21 +440,21 @@ func (s *Service) waitForStressJob(ctx context.Context, jobID string) (stresscli
 		select {
 		case <-ctx.Done():
 			cancelCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = s.stress.CancelJob(cancelCtx, jobID)
-			job, _ := s.stress.GetJob(cancelCtx, jobID)
+			_ = client.CancelJob(cancelCtx, jobID)
+			job, _ := client.GetJob(cancelCtx, jobID)
 			cancel()
 			msg := "benchmark run cancelled by user"
 			return job, models.RunStatusCancelled, &msg
 
 		case <-ticker.C:
 			pollCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			job, err := s.stress.GetJob(pollCtx, jobID)
+			job, err := client.GetJob(pollCtx, jobID)
 			cancel()
 			if err != nil {
 				consecutiveErrs++
-				log.Printf("warning: polling stress job=%s failed (%d/%d): %v", jobID, consecutiveErrs, maxConsecutiveErrs, err)
+				log.Printf("warning: polling %s stress job=%s failed (%d/%d): %v", targetDB, jobID, consecutiveErrs, maxConsecutiveErrs, err)
 				if consecutiveErrs >= maxConsecutiveErrs {
-					msg := fmt.Sprintf("lost contact with cassandra-stress runner after %d attempts: %v", consecutiveErrs, err)
+					msg := fmt.Sprintf("lost contact with %s stress runner after %d attempts: %v", targetDB, consecutiveErrs, err)
 					return stressclient.JobResponse{}, models.RunStatusFailed, &msg
 				}
 				continue
@@ -394,7 +507,12 @@ func (s *Service) DefaultCassandraNodes() []string {
 	return append([]string(nil), s.defaultCassandraNodes...)
 }
 
-// NodeExporterTarget formats a Cassandra node host into a host:port target for Prometheus scraping.
+// DefaultCouchDBNodes returns the configured CouchDB cluster node hosts.
+func (s *Service) DefaultCouchDBNodes() []string {
+	return append([]string(nil), s.defaultCouchDBNodes...)
+}
+
+// NodeExporterTarget formats a database node host into a host:port target for Prometheus scraping.
 func NodeExporterTarget(node string, defaultPort int) string {
 	node = strings.TrimSpace(node)
 	node = strings.TrimPrefix(node, "http://")
@@ -421,20 +539,42 @@ type PrometheusTargetGroup struct {
 	Labels  map[string]string `json:"labels,omitempty"`
 }
 
-// PrometheusTargets returns the configured Cassandra nodes as Prometheus HTTP SD target groups.
-func (s *Service) PrometheusTargets() []PrometheusTargetGroup {
-	groups := make([]PrometheusTargetGroup, 0, len(s.defaultCassandraNodes))
-	for i, node := range s.defaultCassandraNodes {
-		target := NodeExporterTarget(node, s.nodeExporterPort)
-		groups = append(groups, PrometheusTargetGroup{
-			Targets: []string{target},
-			Labels: map[string]string{
-				"cluster":   "cassandra-ring",
-				"node_name": fmt.Sprintf("cassandra-node-%d", i+1),
-				"node_host": node,
-			},
-		})
+// PrometheusTargets returns configured Cassandra and/or CouchDB nodes as Prometheus HTTP SD target groups.
+// Optional targetFilter accepts "", "all", "cassandra", or "couchdb".
+func (s *Service) PrometheusTargets(targetFilter string) []PrometheusTargetGroup {
+	filter := strings.ToLower(strings.TrimSpace(targetFilter))
+	groups := make([]PrometheusTargetGroup, 0, len(s.defaultCassandraNodes)+len(s.defaultCouchDBNodes))
+
+	if filter == "" || filter == "all" || filter == "cassandra" {
+		for i, node := range s.defaultCassandraNodes {
+			target := NodeExporterTarget(node, s.nodeExporterPort)
+			groups = append(groups, PrometheusTargetGroup{
+				Targets: []string{target},
+				Labels: map[string]string{
+					"cluster":   "cassandra-ring",
+					"db_type":   "cassandra",
+					"node_name": fmt.Sprintf("cassandra-node-%d", i+1),
+					"node_host": node,
+				},
+			})
+		}
 	}
+
+	if filter == "" || filter == "all" || filter == "couchdb" {
+		for i, node := range s.defaultCouchDBNodes {
+			target := NodeExporterTarget(node, s.nodeExporterPort)
+			groups = append(groups, PrometheusTargetGroup{
+				Targets: []string{target},
+				Labels: map[string]string{
+					"cluster":   "couchdb-cluster",
+					"db_type":   "couchdb",
+					"node_name": fmt.Sprintf("couchdb-node-%d", i+1),
+					"node_host": node,
+				},
+			})
+		}
+	}
+
 	return groups
 }
 
@@ -443,9 +583,9 @@ func (s *Service) GetRunDetail(ctx context.Context, runID string) (models.Benchm
 	return s.repo.GetRunDetail(ctx, runID)
 }
 
-// ListRuns lists recent benchmark runs.
-func (s *Service) ListRuns(ctx context.Context, limit, offset int) ([]models.BenchmarkRun, error) {
-	return s.repo.ListRuns(ctx, limit, offset)
+// ListRuns lists recent benchmark runs, optionally filtered by targetDB ("cassandra", "couchdb", or "").
+func (s *Service) ListRuns(ctx context.Context, limit, offset int, targetDB string) ([]models.BenchmarkRun, error) {
+	return s.repo.ListRuns(ctx, limit, offset, targetDB)
 }
 
 // GetRunMetrics fetches raw time-series CPU & RAM metrics for a run.
@@ -453,10 +593,18 @@ func (s *Service) GetRunMetrics(ctx context.Context, runID, nodeHost string) ([]
 	return s.repo.GetRunMetrics(ctx, runID, nodeHost)
 }
 
-// LiveNodeMetrics probes the configured (or requested) Cassandra nodes right now via node_exporter.
-func (s *Service) LiveNodeMetrics(ctx context.Context, nodes []string) []models.NodeMetricSample {
+// LiveNodeMetrics probes the requested (or default for target) database nodes right now via node_exporter.
+// target accepts "", "cassandra", "couchdb", or "all".
+func (s *Service) LiveNodeMetrics(ctx context.Context, target string, nodes []string) []models.NodeMetricSample {
 	if len(nodes) == 0 {
-		nodes = s.defaultCassandraNodes
+		switch strings.ToLower(strings.TrimSpace(target)) {
+		case "couchdb":
+			nodes = s.defaultCouchDBNodes
+		case "all":
+			nodes = append(append([]string(nil), s.defaultCassandraNodes...), s.defaultCouchDBNodes...)
+		default:
+			nodes = s.defaultCassandraNodes
+		}
 	}
 	if len(nodes) == 0 {
 		return nil
@@ -464,30 +612,91 @@ func (s *Service) LiveNodeMetrics(ctx context.Context, nodes []string) []models.
 	return s.collector.LiveSnapshot(ctx, nodes, 500*time.Millisecond)
 }
 
-// Health checks PostgreSQL and the remote cassandra_stress EC2 instance.
-func (s *Service) Health(ctx context.Context) map[string]any {
+// Health checks PostgreSQL and the configured stress runners (cassandra_stress and couchdb_stress).
+// Optional target ("cassandra" or "couchdb") scopes the overall status to PostgreSQL + that runner.
+func (s *Service) Health(ctx context.Context, target string) map[string]any {
 	pgStatus := "ok"
 	if err := s.repo.Ping(ctx); err != nil {
 		pgStatus = "error: " + err.Error()
 	}
 
-	stressStatus := "ok"
-	if err := s.stress.Health(ctx); err != nil {
-		stressStatus = "error: " + err.Error()
+	cassandraStatus := "not_configured"
+	if s.cassandraStress != nil {
+		cassandraStatus = "ok"
+		if err := s.cassandraStress.Health(ctx); err != nil {
+			cassandraStatus = "error: " + err.Error()
+		}
+	}
+
+	couchdbStatus := "not_configured"
+	if s.couchdbStress != nil {
+		couchdbStatus = "ok"
+		if err := s.couchdbStress.Health(ctx); err != nil {
+			couchdbStatus = "error: " + err.Error()
+		}
 	}
 
 	overall := "ok"
-	if pgStatus != "ok" || stressStatus != "ok" {
+	if pgStatus != "ok" {
 		overall = "degraded"
+	} else {
+		switch strings.ToLower(strings.TrimSpace(target)) {
+		case "cassandra":
+			if cassandraStatus != "ok" {
+				overall = "degraded"
+			}
+		case "couchdb":
+			if couchdbStatus != "ok" {
+				overall = "degraded"
+			}
+		default:
+			// Healthy as long as at least one configured runner is ok (or none fail when only one is active)
+			anyOK := cassandraStatus == "ok" || couchdbStatus == "ok"
+			if !anyOK {
+				overall = "degraded"
+			}
+		}
 	}
 
 	return map[string]any{
 		"status":                  overall,
 		"postgres":                pgStatus,
-		"cassandra_stress_runner": stressStatus,
+		"cassandra_stress_runner": cassandraStatus,
+		"couchdb_stress_runner":   couchdbStatus,
 		"active_benchmarks":       s.ActiveRunCount(),
 		"default_cassandra_nodes": s.defaultCassandraNodes,
+		"default_couchdb_nodes":   s.defaultCouchDBNodes,
 	}
+}
+
+func normalizeTargetDB(raw string) (models.TargetDB, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "cassandra", "cassandradb":
+		return models.TargetDBCassandra, nil
+	case "couchdb", "couch":
+		return models.TargetDBCouchDB, nil
+	default:
+		return "", fmt.Errorf("invalid target_db %q (allowed: cassandra, couchdb)", raw)
+	}
+}
+
+func firstNonEmpty(lists ...[]string) []string {
+	for _, list := range lists {
+		if len(list) == 0 {
+			continue
+		}
+		out := make([]string, 0, len(list))
+		for _, item := range list {
+			item = strings.TrimSpace(item)
+			if item != "" {
+				out = append(out, item)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
 }
 
 func newUUIDv4() string {

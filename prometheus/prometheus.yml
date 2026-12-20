@@ -16,21 +16,52 @@ scrape_configs:
       - targets: ["10.0.1.41:9100"]
         labels:
           cluster: "cassandra-ring"
+          db_type: "cassandra"
           node_name: "cassandra-node-1"
           node_host: "10.0.1.41"
       - targets: ["10.0.1.42:9100"]
         labels:
           cluster: "cassandra-ring"
+          db_type: "cassandra"
           node_name: "cassandra-node-2"
           node_host: "10.0.1.42"
       - targets: ["10.0.1.43:9100"]
         labels:
           cluster: "cassandra-ring"
+          db_type: "cassandra"
           node_name: "cassandra-node-3"
           node_host: "10.0.1.43"
 
-    # Optional: instead of static_configs above, you can dynamically discover nodes
-    # from the Go Orchestration EC2 instance:
+    # Optional: dynamically discover Cassandra nodes from the Go Orchestration EC2 instance:
     # http_sd_configs:
-    #   - url: "http://<GO_ORCHESTRATOR_PRIVATE_IP>:8080/api/v1/prometheus/targets"
+    #   - url: "http://<GO_ORCHESTRATOR_PRIVATE_IP>:8080/api/v1/prometheus/targets?target=cassandra"
+    #     refresh_interval: 30s
+
+  # 3-node CouchDB cluster (update with the private IPs of your 3 CouchDB EC2 instances)
+  - job_name: "couchdb-nodes"
+    scrape_interval: 5s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["10.0.1.51:9100"]
+        labels:
+          cluster: "couchdb-cluster"
+          db_type: "couchdb"
+          node_name: "couchdb-node-1"
+          node_host: "10.0.1.51"
+      - targets: ["10.0.1.52:9100"]
+        labels:
+          cluster: "couchdb-cluster"
+          db_type: "couchdb"
+          node_name: "couchdb-node-2"
+          node_host: "10.0.1.52"
+      - targets: ["10.0.1.53:9100"]
+        labels:
+          cluster: "couchdb-cluster"
+          db_type: "couchdb"
+          node_name: "couchdb-node-3"
+          node_host: "10.0.1.53"
+
+    # Optional: dynamically discover CouchDB nodes from the Go Orchestration EC2 instance:
+    # http_sd_configs:
+    #   - url: "http://<GO_ORCHESTRATOR_PRIVATE_IP>:8080/api/v1/prometheus/targets?target=couchdb"
     #     refresh_interval: 30s

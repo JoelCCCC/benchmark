@@ -1,0 +1,23 @@
+services:
+  couchdb-stress-runner:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: couchdb-stress-runner
+    restart: unless-stopped
+    environment:
+      PORT: ${PORT:-8082}
+      API_KEY: ${STRESS_RUNNER_API_KEY:-}
+      MAX_CONCURRENT_JOBS: ${MAX_CONCURRENT_JOBS:-1}
+      K6_BIN: /usr/local/bin/k6
+      SCRIPTS_DIR: /scripts
+    ports:
+      - "${PORT:-8082}:8082"
+    volumes:
+      - ./scripts:/scripts:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:${PORT:-8082}/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
