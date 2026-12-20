@@ -566,6 +566,7 @@
               <th>Op</th>
               <th>Status</th>
               <th>Node RAM Tier</th>
+              <th>Dataset &amp; Workload</th>
               <th>Op Rate</th>
               <th>Mean / p95 / p99 (ms)</th>
               <th>Errors</th>
@@ -575,7 +576,7 @@
             </tr>
           </thead>
           <tbody id="runs-tbody">
-            <tr><td colspan="12" class="muted">Loading benchmark runs...</td></tr>
+            <tr><td colspan="13" class="muted">Loading benchmark runs...</td></tr>
           </tbody>
         </table>
       </div>
@@ -595,7 +596,8 @@
 
       <div id="detail-resize-notice" class="banner info hidden" style="margin-bottom: 14px;"></div>
 
-      <div class="grid-5" id="detail-kpis" style="margin-bottom: 18px;"></div>
+      <div class="grid-5" id="detail-kpis" style="margin-bottom: 12px;"></div>
+      <div class="grid-5" id="detail-workload" style="margin-bottom: 18px;"></div>
 
       <div class="grid-2" style="margin-bottom: 18px;">
         <div class="card" style="background: var(--panel-2);">
@@ -726,6 +728,70 @@
 
     function hasNodeMetrics(detail) {
       return detectRamAvgGB(detail) > 0;
+    }
+
+    function extractWorkloadProfile(run, sr) {
+      let cfg = run?.stress_config || {};
+      if (typeof cfg === 'string') {
+        try { cfg = JSON.parse(cfg); } catch (_) { cfg = {}; }
+      }
+      const db = (run?.target_db || cfg.target_db || 'cassandra').toLowerCase();
+      const op = (run?.operation || cfg.operation || '').toLowerCase();
+      const rf = Number(cfg.replication_factor) || 3;
+      const threads = Number(cfg.threads) || 16;
+      const batchSize = Number(cfg.batch_size) || 50;
+
+      // Extract dataset key population (1..N)
+      let keyPop = Number(cfg.key_population) || 0;
+      if (!keyPop && Number(cfg.operations) > 0) {
+        keyPop = op === 'bulk_write' ? Number(cfg.operations) * batchSize : Number(cfg.operations);
+      }
+      if (!keyPop && Array.isArray(cfg.extra_args)) {
+        for (const a of cfg.extra_args) {
+          const m = String(a).match(/1\.\.(\d+)/);
+          if (m) { keyPop = Number(m[1]); break; }
+        }
+      }
+
+      const totalOps = (sr && Number(sr.total_operations) > 0) ? Number(sr.total_operations) : (Number(cfg.operations) || 0);
+      const totalRecordsProcessed = (sr && Number(sr.total_partitions) > 0)
+        ? Number(sr.total_partitions)
+        : (op === 'bulk_write' && totalOps > 0 ? totalOps * batchSize : totalOps);
+
+      const isCouch = db === 'couchdb';
+      const recordBytes = isCouch ? (Number(cfg.doc_size_bytes) || 512) : 200;
+      const recordUnit = isCouch ? 'docs' : 'rows';
+      const recordUnitSingular = isCouch ? 'doc' : 'row';
+      const schemaLabel = isCouch
+        ? '6 JSON fields'
+        : (op === 'user' && cfg.profile ? `profile: ${cfg.profile}` : '1 key + 5 cols');
+      const schemaSub = isCouch
+        ? `_id, type, seq, ts, category, payload (db: ${cfg.database || 'bench_db'})`
+        : `standard1 (C0–C4 × 34 B, ks: ${cfg.keyspace || 'bench_ks'})`;
+      const threadLabel = isCouch ? `${threads} VUs` : `${threads} threads`;
+      const consistency = isCouch ? `n=${rf} (quorum w=2)` : `RF=${rf} • ${cfg.consistency_level || 'LOCAL_ONE'}`;
+
+      const datasetRecords = keyPop || totalRecordsProcessed;
+      const logicalMB = datasetRecords > 0 ? (datasetRecords * recordBytes) / 1048576 : null;
+      const replicatedMB = logicalMB != null ? logicalMB * rf : null;
+      const trafficMB = totalRecordsProcessed > 0 ? (totalRecordsProcessed * recordBytes) / 1048576 : null;
+      const durSec = Number(run?.duration_seconds) || 0;
+      const trafficMBs = (trafficMB != null && durSec > 0) ? (trafficMB / durSec) : null;
+
+      const compactRecords = datasetRecords >= 1000
+        ? `${fmtNum(datasetRecords / 1000, datasetRecords % 1000 === 0 ? 0 : 1)}k ${recordUnit}`
+        : (datasetRecords > 0 ? `${fmtInt(datasetRecords)} ${recordUnit}` : '—');
+      const shortSummary = `${compactRecords} • ~${recordBytes}B • ${threadLabel} • RF=${rf}`;
+
+      return {
+        db, op, isCouch, rf, threads, threadLabel, consistency, batchSize,
+        recordBytes, recordUnit, recordUnitSingular, schemaLabel, schemaSub,
+        datasetRecords, totalOps, totalRecordsProcessed,
+        logicalMB, replicatedMB, trafficMB, trafficMBs,
+        durationLabel: cfg.duration || (durSec > 0 ? `${fmtNum(durSec, 1)}s` : '—'),
+        mixedRatio: cfg.mixed_ratio || '',
+        shortSummary
+      };
     }
 
     function dbDisplayName(db) {
@@ -981,6 +1047,7 @@
           const totalRamGB = totRamGBVals.length ? totRamGBVals.reduce((a, b) => a + b, 0) / totRamGBVals.length : null;
           const avgLoad = loadVals.length ? loadVals.reduce((a, b) => a + b, 0) / loadVals.length : null;
           const fillClass = peakRamPct >= 85 ? 'high' : (peakRamPct >= 65 ? 'warn' : '');
+          const wp = extractWorkloadProfile(r, sr);
 
           return `
             <div class="kpi" style="cursor:pointer;" onclick="selectRun('${r.id}')">
@@ -999,7 +1066,10 @@
               <div class="kpi-sub num" style="margin-top:4px;">
                 Latency: Mean <strong>${fmtNum(sr.latency_mean_ms)}</strong> • Med ${fmtNum(sr.latency_median_ms)} • p95 ${fmtNum(sr.latency_p95_ms)} • p99 <strong>${fmtNum(sr.latency_p99_ms)}</strong> • p99.9 ${fmtNum(sr.latency_p999_ms)} ms
               </div>
-              <div class="kpi-sub num" style="margin-top:6px;">
+              <div class="kpi-sub num" style="margin-top:5px;">
+                Data: <strong>${wp.datasetRecords ? fmtInt(wp.datasetRecords) + ' ' + wp.recordUnit : '—'}</strong> • ${escapeHTML(wp.schemaLabel)} (~${wp.recordBytes} B/${wp.recordUnitSingular}) • ${wp.logicalMB != null ? `~${fmtNum(wp.logicalMB, 1)} MB (×${wp.rf} ≈ ${fmtNum(wp.replicatedMB, 1)} MB)` : '—'} • ${escapeHTML(wp.threadLabel)}
+              </div>
+              <div class="kpi-sub num" style="margin-top:5px;">
                 CPU: <strong>${avgCpu != null ? fmtNum(avgCpu) + '%' : '—'}</strong> avg / ${peakCpu != null ? fmtNum(peakCpu) + '%' : '—'} peak • Load: ${avgLoad != null ? fmtNum(avgLoad, 2) : '—'}
               </div>
               <div class="kpi-sub num" style="margin-top:3px;">
@@ -1069,7 +1139,7 @@
         .filter(r => !onlyDone || r.status === 'completed');
 
       if (!rows.length) {
-        tbody.innerHTML = '<tr><td colspan="12" class="muted">No benchmark runs found.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="13" class="muted">No benchmark runs found.</td></tr>';
         return;
       }
 
@@ -1079,6 +1149,7 @@
         const sr = d?.stress_result;
         const nodes = d?.node_summaries || [];
         const tier = detectRamTier(d);
+        const wp = extractWorkloadProfile(r, sr);
         const avgCpuVals = nodes.map(n => n.avg_cpu_percent).filter(v => v != null);
         const clusterAvgCpu = avgCpuVals.length ? (avgCpuVals.reduce((a, b) => a + b, 0) / avgCpuVals.length) : null;
         const peakRamBytes = nodes.map(n => n.max_ram_used_bytes).filter(v => v != null);
@@ -1094,6 +1165,7 @@
             <td><span class="badge op">${escapeHTML(r.operation)}</span></td>
             <td><span class="badge ${escapeHTML(r.status)}">${escapeHTML(r.status)}</span></td>
             <td><span class="badge tier">${tier}</span></td>
+            <td class="num">${escapeHTML(wp.shortSummary)}</td>
             <td class="num">${sr ? fmtInt(sr.op_rate) + ' op/s' : '—'}</td>
             <td class="num">${sr ? `${fmtNum(sr.latency_mean_ms)} / ${fmtNum(sr.latency_p95_ms)} / ${fmtNum(sr.latency_p99_ms)}` : '—'}</td>
             <td class="num">${sr ? fmtInt(sr.total_errors) : '—'}</td>
@@ -1209,6 +1281,35 @@
           <div class="kpi-label">Peak Node RAM</div>
           <div class="kpi-val num">${maxRamVals.length ? fmtNum(Math.max(...maxRamVals), 2) + ' GB' : '—'}</div>
           <div class="kpi-sub">Of ${totRamVals.length ? fmtNum(Math.max(...totRamVals), 2) + ' GB' : '—'} total per node</div>
+        </div>
+      `;
+
+      const wp = extractWorkloadProfile(r, sr);
+      document.getElementById('detail-workload').innerHTML = `
+        <div class="kpi">
+          <div class="kpi-label">Record Schema</div>
+          <div class="kpi-val" style="font-size:1.05rem;">${escapeHTML(wp.schemaLabel)}</div>
+          <div class="kpi-sub">${escapeHTML(wp.schemaSub)}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Record Size</div>
+          <div class="kpi-val num" style="font-size:1.05rem;">~${fmtInt(wp.recordBytes)} B / ${wp.recordUnitSingular}</div>
+          <div class="kpi-sub">${wp.op === 'bulk_write' ? `Batch size: ${wp.batchSize} docs/req` : `1 ${wp.recordUnitSingular} per operation`}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Dataset Size (Population)</div>
+          <div class="kpi-val num" style="font-size:1.05rem;">${wp.datasetRecords ? fmtInt(wp.datasetRecords) + ' ' + wp.recordUnit : '—'}</div>
+          <div class="kpi-sub">${wp.logicalMB != null ? `~${fmtNum(wp.logicalMB, 1)} MB logical • ~${fmtNum(wp.replicatedMB, 1)} MB (×${wp.rf} RF)` : '—'}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Phase Data Transferred</div>
+          <div class="kpi-val num" style="font-size:1.05rem;">${wp.trafficMB != null ? '~' + fmtNum(wp.trafficMB, 1) + ' MB' : '—'}</div>
+          <div class="kpi-sub">${wp.totalRecordsProcessed ? fmtInt(wp.totalRecordsProcessed) + ' ' + wp.recordUnit : '—'}${wp.trafficMBs != null ? ` • ~${fmtNum(wp.trafficMBs, 2)} MB/s` : ''}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Concurrency &amp; Replication</div>
+          <div class="kpi-val" style="font-size:1.05rem;">${escapeHTML(wp.threadLabel)}</div>
+          <div class="kpi-sub">${escapeHTML(wp.consistency)}${wp.mixedRatio ? ' • ' + escapeHTML(wp.mixedRatio) : ''}</div>
         </div>
       `;
 
